@@ -1,6 +1,10 @@
 # San Andreas Parallel
 
-An ASI for GTA San Andreas 1.0 US. It plays supported sound effects on a dedicated worker and builds stencil shadows using indexed edge lookup. The game still selects sounds and handles gameplay. The audio worker uses [Audio Runtime v2.4.2](https://github.com/sonochiwa/sa-audio-runtime/releases/tag/v2.4.2).
+An ASI for GTA San Andreas 1.0 US.
+
+- **Collisions.** SIMD filters triangle planes and worker threads process large batches. The game resolves contacts in its original order.
+- **Shadows.** Indexed edge lookup speeds up stencil geometry.
+- **Audio.** Supported sound effects play on a dedicated worker using [Audio Runtime v2.4.2](https://github.com/sonochiwa/sa-audio-runtime/releases/tag/v2.4.2).
 
 ## Installation
 

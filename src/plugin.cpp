@@ -1,12 +1,14 @@
 #include <windows.h>
 #include <xmmintrin.h>
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <cwchar>
 #include <new>
 
 #include "audio_runtime.h"
+#include "collision.h"
 #include "stencil.h"
 
 namespace
@@ -447,24 +449,101 @@ void Redirect(const CallSite& site, Hook hook) noexcept
     std::memcpy(reinterpret_cast<void*>(address + 1), &relative, sizeof(relative));
 }
 
+bool NativeCollisionMatches() noexcept
+{
+    if (imageBase != 0x400000)
+        return false;
+
+    struct Region
+    {
+        std::uintptr_t address;
+        std::size_t size;
+        std::uint64_t hash;
+    };
+    constexpr Region regions[] = {
+        {0x418AF6, 0x1A8, 0x6A8C7EFD598DDBA1ull},
+        {0x419A5E, 0x58,  0x8D68B80A7825F4D6ull},
+        {0x4165B0, 6,     0x32E030688F9F120Aull},
+        {0x401487, 11,    0xC222AEEA31706F75ull},
+        {0x4165B6, 0x5EA, 0xA6E75C2F79E40C6Dull},
+        {0x4120C0, 0x6B,  0x9E7A053E1B1F7786ull},
+        {0x4082C0, 0x21,  0x280B6C925631C0C9ull},
+        {0x40FE60, 0x25,  0x2CCAF4228C86286Aull},
+        {0x59C730, 0x5B,  0x75C355126B7D0461ull},
+    };
+    for (const auto& region : regions)
+        if (!MatchesFunction(region.address - imageBase, region.size, region.hash, std::array<std::uintptr_t, 0>{}))
+            return false;
+    return true;
+}
+
+bool NativeContactMatches() noexcept
+{
+    constexpr auto raw = std::array<std::uintptr_t, 0>{};
+    return MatchesFunction(0x19B70, 0x14E, 0xC0A5393D425C6E6Dull, raw) &&
+           MatchesFunction(0x16BA0, 0x8CF, 0x13FBA4855E97EB18ull, raw);
+}
+
+void InstallCollision() noexcept
+{
+    constexpr auto forward = 0x18B15;
+    constexpr auto reverse = 0x19A66;
+    WritableCode forwardCode(forward, 10);
+    WritableCode reverseCode(reverse, 5);
+    if (!forwardCode || !reverseCode)
+        return;
+
+    // Keep both original loops available for small batches and fallbacks.
+    auto jump = [](std::uintptr_t rva, void (*hook)(), std::size_t size)
+    {
+        auto* code = reinterpret_cast<std::uint8_t*>(imageBase + rva);
+        const std::uint32_t offset = reinterpret_cast<std::uintptr_t>(hook) - (imageBase + rva + 5);
+        code[0] = 0xE9;
+        std::memcpy(code + 1, &offset, sizeof(offset));
+        std::memset(code + 5, 0x90, size - 5);
+    };
+    jump(forward, &collision::ScanForward, 10);
+    jump(reverse, &collision::ScanReverse, 5);
+    if (NativeContactMatches())
+    {
+        constexpr auto refine = 0x19BC0;
+        WritableCode refineCode(refine, 0x68);
+        if (refineCode)
+        {
+            jump(refine, &collision::RefineReverseContacts, 6);
+            // Read the selected face list at [esp+14h] and its length at
+            // [esp+3Ch]. Both frame slots are unused by the native loop.
+            const std::uint8_t selectedFace[] = {0x8B, 0x44, 0x24, 0x14, 0x8B, 0x04, 0xB8};
+            std::memcpy(reinterpret_cast<void*>(imageBase + 0x19BE0), selectedFace, sizeof(selectedFace));
+            *reinterpret_cast<std::uint8_t*>(imageBase + 0x19C27) = 0x3C;
+        }
+    }
+}
+
 void Install(HMODULE module) noexcept
 {
     pluginModule = module;
     imageBase = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
     if (!imageBase)
         return;
-    for (const auto& site : kEdgeCalls)
-        if (!Matches(site))
-            return;
-
-    const bool pristineWorkers = Matches(kProcessCall) && Matches(kObjectCall) &&
-        MatchesFunction(kObjectRva, 0x7D4, 0x532ECA30CFAAD650ull, std::array<std::uintptr_t, 0>{}) &&
-        MatchesFunction(kProcessRva, 0x118, 0x9382886C0381BF98ull, std::array<std::uintptr_t, 0>{});
+    const bool shadowMatches = std::all_of(kEdgeCalls.begin(), kEdgeCalls.end(), &Matches);
+    const bool collisionMatches = NativeCollisionMatches();
+    if (!shadowMatches && !collisionMatches)
+        return;
 
     HMODULE pinned = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                            reinterpret_cast<LPCWSTR>(module), &pinned))
         return;
+
+    if (collisionMatches)
+        InstallCollision();
+    if (!shadowMatches)
+        return;
+
+    const bool pristineWorkers = Matches(kProcessCall) && Matches(kObjectCall) &&
+        MatchesFunction(kObjectRva, 0x7D4, 0x532ECA30CFAAD650ull, std::array<std::uintptr_t, 0>{}) &&
+        MatchesFunction(kProcessRva, 0x118, 0x9382886C0381BF98ull, std::array<std::uintptr_t, 0>{});
 
     WritableCode edgePage1(kEdgeCalls[0].rva, kEdgeCalls[2].rva + 5 - kEdgeCalls[0].rva);
     WritableCode edgePage2(kEdgeCalls[3].rva, kEdgeCalls[5].rva + 5 - kEdgeCalls[3].rva);
