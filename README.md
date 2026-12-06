@@ -1,6 +1,6 @@
 # San Andreas Parallel
 
-An ASI for GTA San Andreas 1.0 US.
+A multi-system performance ASI for GTA San Andreas 1.0 US. It reduces engine work on the frame thread and moves independent work to CPU workers.
 
 - **Collisions.** SIMD filters triangle planes and worker threads process large batches. The game resolves contacts in its original order.
 - **Shadows.** Indexed edge lookup speeds up geometry generation. Large stencil batches use one unindexed draw per batch on supported D3D9 devices.
