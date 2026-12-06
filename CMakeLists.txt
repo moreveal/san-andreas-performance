@@ -41,7 +41,13 @@ target_compile_definitions(AudioRuntimeCore PRIVATE UNICODE _UNICODE WIN32_LEAN_
 target_link_libraries(AudioRuntimeCore PRIVATE dsound dxguid winmm user32)
 
 configure_file(src/audio_defaults.rc.in audio_defaults.rc @ONLY)
-add_library(StencilShadowFix MODULE src/plugin.cpp src/audio_runtime.cpp src/collision.cpp "${CMAKE_CURRENT_BINARY_DIR}/audio_defaults.rc")
+add_library(StencilShadowFix MODULE
+    src/plugin.cpp
+    src/audio_runtime.cpp
+    src/collision.cpp
+    src/stencil_render.cpp
+    "${CMAKE_CURRENT_BINARY_DIR}/audio_defaults.rc"
+)
 set_target_properties(StencilShadowFix PROPERTIES PREFIX "" SUFFIX ".asi")
 target_link_libraries(StencilShadowFix PRIVATE AudioRuntimeCore)
 add_custom_command(TARGET StencilShadowFix POST_BUILD

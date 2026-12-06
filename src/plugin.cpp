@@ -10,11 +10,13 @@
 #include "audio_runtime.h"
 #include "collision.h"
 #include "stencil.h"
+#include "stencil_render.h"
 
 namespace
 {
 using stencil::Edge;
 using stencil::EdgeIndex;
+using stencil::ShadowObject;
 using stencil::Vec3;
 
 static_assert(sizeof(void*) == 4 && sizeof(Edge) == 4 && sizeof(Vec3) == 12);
@@ -24,17 +26,6 @@ constexpr unsigned kWorldVertices = 2048;
 constexpr unsigned kSideVertices = 16384;
 constexpr unsigned kBatchSize = 8;
 constexpr unsigned kMinFaces = 256;
-
-struct ShadowObject
-{
-    void* owner;
-    std::uint16_t faces;
-    std::uint8_t type, padding;
-    unsigned capacity, count;
-    Vec3* vertices;
-};
-
-static_assert(offsetof(ShadowObject, count) == 0xC && offsetof(ShadowObject, vertices) == 0x10);
 
 struct Job
 {
@@ -352,6 +343,7 @@ constexpr std::array<CallSite, 6> kEdgeCalls{{
 }};
 constexpr CallSite kObjectCall{0x311E41, {0xE8,0xCA,0xE4,0xFF,0xFF,0x83,0xC4,0x08}};
 constexpr CallSite kProcessCall{0x13C1AB, {0xE8,0xE0,0x5B,0x1D,0x00,0xA0,0x88,0x30}};
+constexpr CallSite kRenderVolumesCall{0x3114D8, {0xE8,0x73,0xF8,0xFF,0xFF,0x8B,0x15,0x24}};
 
 bool ReadableImageCode(std::uintptr_t rva, std::size_t length) noexcept
 {
@@ -449,6 +441,21 @@ void Redirect(const CallSite& site, Hook hook) noexcept
     std::memcpy(reinterpret_cast<void*>(address + 1), &relative, sizeof(relative));
 }
 
+bool NativeStencilRenderMatches() noexcept
+{
+    constexpr std::array<std::uintptr_t, 0> raw{};
+    return imageBase == 0x400000 &&
+           MatchesFunction(0x3113B0, 0x329, 0x6A4BE286413BD3EDull, raw) &&
+           MatchesFunction(0x310D50, 0x40A, 0x5BEA2D16F8AF6DE8ull, raw) &&
+           MatchesFunction(0x310CC0, 0x8D, 0xF429A52F5380B20Bull, raw) &&
+           MatchesFunction(0x3FC200, 0xC3, 0xE3C78BD7390CF61Cull, raw) &&
+           MatchesFunction(0x3EF450, 0xC4, 0x21A43290FB5F32EAull, raw) &&
+           MatchesFunction(0x3EF520, 0x2F, 0xBE8B8F299F906F63ull, raw) &&
+           MatchesFunction(0x3EF6B0, 0x13F, 0x0DBCAB39AA947897ull, raw) &&
+           MatchesFunction(0x40E270, 0x6D4, 0xE0AA5BCAF7384AD8ull, raw) &&
+           MatchesFunction(0x40E970, 0x12, 0x534EE7230A47F919ull, raw);
+}
+
 bool NativeCollisionMatches() noexcept
 {
     if (imageBase != 0x400000)
@@ -530,7 +537,8 @@ void Install(HMODULE module) noexcept
         return;
     const bool shadowMatches = std::all_of(kEdgeCalls.begin(), kEdgeCalls.end(), &Matches);
     const bool collisionMatches = NativeCollisionMatches();
-    if (!shadowMatches && !collisionMatches)
+    const bool renderMatches = NativeStencilRenderMatches();
+    if (!shadowMatches && !collisionMatches && !renderMatches)
         return;
 
     HMODULE pinned = nullptr;
@@ -540,6 +548,12 @@ void Install(HMODULE module) noexcept
 
     if (collisionMatches)
         InstallCollision();
+    if (renderMatches)
+    {
+        WritableCode render(kRenderVolumesCall.rva, 5);
+        if (render)
+            Redirect(kRenderVolumesCall, &stencil::RenderVolumesHook);
+    }
     if (!shadowMatches)
         return;
 

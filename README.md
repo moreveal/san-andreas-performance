@@ -3,7 +3,7 @@
 An ASI for GTA San Andreas 1.0 US.
 
 - **Collisions.** SIMD filters triangle planes and worker threads process large batches. The game resolves contacts in its original order.
-- **Shadows.** Indexed edge lookup speeds up stencil geometry.
+- **Shadows.** Indexed edge lookup speeds up geometry generation. Large stencil batches use one unindexed draw per batch on supported D3D9 devices.
 - **Audio.** Supported sound effects play on a dedicated worker using [Audio Runtime v2.4.2](https://github.com/sonochiwa/sa-audio-runtime/releases/tag/v2.4.2).
 
 ## Installation

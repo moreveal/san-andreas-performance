@@ -1,4 +1,5 @@
 #include "stencil.h"
+#include "stencil_render.h"
 
 #include <algorithm>
 #include <array>
@@ -82,6 +83,42 @@ void TestSides()
     Require(BuildSides(edges.data(), 2, world.data(), extrude, output.data(), 13) == 12,
             "Second silhouette quad was not emitted");
 }
+
+void TestVolumeBatches()
+{
+    std::array<Vec3, 2 * kSubmitVertices + 8> positions;
+    for (unsigned i = 0; i < positions.size(); ++i)
+        positions[i] = {static_cast<float>(i), 2.0f, 3.0f};
+
+    ShadowObject second{};
+    second.vertices = positions.data() + 9;
+    second.count = static_cast<unsigned>(positions.size()) - 9;
+    ShadowObject empty{};
+    empty.next = &second;
+    ShadowObject first{};
+    first.vertices = positions.data();
+    first.count = 9;
+    first.next = &empty;
+
+    std::array<ImmediateVertex, kSubmitVertices> scratch{};
+    unsigned consumed = 0;
+    unsigned batches = 0;
+    constexpr std::uint32_t color = 0xFF000000u;
+    SubmitVolumes(&first, scratch.data(), color, [&](unsigned count) {
+        ++batches;
+        Require(count == (batches < 3 ? kSubmitVertices : 6), "Unexpected shadow batch size");
+        for (unsigned i = 0; i < count; ++i)
+        {
+            const auto& vertex = scratch[i];
+            Require(vertex.color == color &&
+                    vertex.position.x == static_cast<float>(consumed + i) &&
+                    vertex.position.y == 2.0f && vertex.position.z == 3.0f,
+                    "Shadow geometry or winding changed across batches");
+        }
+        consumed += count;
+    });
+    Require(batches == 3 && consumed == positions.size() - 2, "Incomplete shadow triangle submitted");
+}
 }
 
 int main()
@@ -89,4 +126,5 @@ int main()
     TestOrder();
     TestSaturation();
     TestSides();
+    TestVolumeBatches();
 }
