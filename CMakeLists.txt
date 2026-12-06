@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(StencilShadowFix LANGUAGES C CXX RC)
+project(SanAndreasParallel LANGUAGES C CXX RC)
 
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "X86")
     message(FATAL_ERROR "Build with the MSVC x86 toolchain (Win32).")
@@ -41,19 +41,21 @@ target_compile_definitions(AudioRuntimeCore PRIVATE UNICODE _UNICODE WIN32_LEAN_
 target_link_libraries(AudioRuntimeCore PRIVATE dsound dxguid winmm user32)
 
 configure_file(src/audio_defaults.rc.in audio_defaults.rc @ONLY)
-add_library(StencilShadowFix MODULE
+add_library(SanAndreasParallel MODULE
+    src/alpha_order.cpp
     src/plugin.cpp
     src/audio_runtime.cpp
     src/collision.cpp
     src/collision_bounds.cpp
+    src/ped_scan.cpp
     src/stencil_render.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/audio_defaults.rc"
 )
-set_target_properties(StencilShadowFix PROPERTIES PREFIX "" SUFFIX ".asi")
-target_link_libraries(StencilShadowFix PRIVATE AudioRuntimeCore)
-add_custom_command(TARGET StencilShadowFix POST_BUILD
+set_target_properties(SanAndreasParallel PROPERTIES PREFIX "" SUFFIX ".asi")
+target_link_libraries(SanAndreasParallel PRIVATE AudioRuntimeCore)
+add_custom_command(TARGET SanAndreasParallel POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.txt" "$<TARGET_FILE_DIR:StencilShadowFix>"
+        "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.txt" "$<TARGET_FILE_DIR:SanAndreasParallel>"
 )
 
 include(CTest)
@@ -63,7 +65,7 @@ if(BUILD_TESTING)
     add_test(NAME stencil_tests COMMAND stencil_tests)
 endif()
 
-foreach(target StencilShadowFix stencil_tests)
+foreach(target SanAndreasParallel stencil_tests)
     if(TARGET ${target})
         target_compile_features(${target} PRIVATE cxx_std_17)
         target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)

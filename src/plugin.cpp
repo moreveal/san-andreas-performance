@@ -7,8 +7,10 @@
 #include <cwchar>
 #include <new>
 
+#include "alpha_order.h"
 #include "audio_runtime.h"
 #include "collision.h"
+#include "ped_scan.h"
 #include "stencil.h"
 #include "stencil_render.h"
 
@@ -110,8 +112,19 @@ BOOL CALLBACK ConfigureWorkers(PINIT_ONCE, void*, void**) noexcept
     if (length < 4 || length >= MAX_PATH)
         return TRUE;
     std::wmemcpy(config + length - 4, L".ini", 5);
-    if (GetPrivateProfileIntW(L"Shadows", L"WorkerThreads", 0, config) != 1 ||
-        !WorkerSitesStillMatch())
+    constexpr auto missing = static_cast<UINT>(-1);
+    auto workers = GetPrivateProfileIntW(L"Shadows", L"WorkerThreads", -1, config);
+    if (workers == missing)
+    {
+        constexpr wchar_t legacy[] = L"StencilShadowFix.ini";
+        auto* directory = std::wcsrchr(config, L'\\');
+        if (directory && directory + 1 - config + std::size(legacy) <= MAX_PATH)
+        {
+            std::wmemcpy(directory + 1, legacy, std::size(legacy));
+            workers = GetPrivateProfileIntW(L"Shadows", L"WorkerThreads", 0, config);
+        }
+    }
+    if (workers != 1 || !WorkerSitesStillMatch())
         return TRUE;
 
     auto* batch = new (std::nothrow) Batch;
@@ -529,6 +542,31 @@ void InstallRayScan() noexcept
         RedirectJump(entry, &collision::StartRayScan, 8);
 }
 
+void InstallPedScan() noexcept
+{
+    constexpr auto initialize = 0x1FFC39;
+    constexpr auto denseSector = 0x1FFCD0;
+    constexpr auto rankSearch = 0x1FFD4E;
+    struct SectorLimit { std::uintptr_t first, resume; std::size_t size; };
+    constexpr SectorLimit floors[] = {
+        {0x1FFAF0, 0x1FFB15, 5},
+        {0x1FFB4D, 0x1FFB73, 6},
+        {0x1FFBA7, 0x1FFBCC, 7},
+        {0x1FFC05, 0x1FFC2B, 7}
+    };
+    WritableCode code(floors[0].first, rankSearch + 5 - floors[0].first);
+    if (!code)
+        return;
+
+    // Each clamp has already computed the integer sector in eax. Keep the
+    // native clamp and skip the duplicate floor and conversion on its fallthrough.
+    for (const auto& floor : floors)
+        RedirectJump(floor.first, reinterpret_cast<void (*)()>(imageBase + floor.resume), floor.size);
+    RedirectJump(initialize, &crowd::InitializeDistanceScan, 6);
+    RedirectJump(denseSector, &crowd::ScanDenseSector, 9);
+    RedirectJump(rankSearch, &crowd::FindNearestSlot, 5);
+}
+
 void InstallCollision() noexcept
 {
     constexpr auto forward = 0x18B15;
@@ -570,7 +608,13 @@ void Install(HMODULE module) noexcept
     const bool rayMatches = NativeRayMatches();
     const bool boundsMatch = NativeTouchBoundsMatch();
     const bool renderMatches = NativeStencilRenderMatches();
-    if (!shadowMatches && !collisionMatches && !rayMatches && !boundsMatch && !renderMatches)
+    const bool pedScanMatches = imageBase == 0x400000 &&
+        MatchesFunction(0x1FFA20, 0x435, 0xEC7758ED865DA0E4ull, std::array<std::uintptr_t, 0>{});
+    constexpr auto alphaSort = 0x333910;
+    const bool alphaMatches = imageBase == 0x400000 &&
+        MatchesFunction(alphaSort, 0x73, 0x47A73673B01452AAull, std::array<std::uintptr_t, 0>{});
+    if (!shadowMatches && !collisionMatches && !rayMatches && !boundsMatch && !renderMatches &&
+        !pedScanMatches && !alphaMatches)
         return;
 
     HMODULE pinned = nullptr;
@@ -582,6 +626,14 @@ void Install(HMODULE module) noexcept
         InstallCollision();
     if (rayMatches)
         InstallRayScan();
+    if (pedScanMatches)
+        InstallPedScan();
+    if (alphaMatches)
+    {
+        WritableCode code(alphaSort, 8);
+        if (code)
+            RedirectJump(alphaSort, &crowd::FindAlphaSlot, 8);
+    }
     if (boundsMatch)
     {
         WritableCode bounds(kTouchBoundCall.rva, 5);
