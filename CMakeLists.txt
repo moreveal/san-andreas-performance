@@ -45,6 +45,7 @@ add_library(StencilShadowFix MODULE
     src/plugin.cpp
     src/audio_runtime.cpp
     src/collision.cpp
+    src/collision_bounds.cpp
     src/stencil_render.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/audio_defaults.rc"
 )

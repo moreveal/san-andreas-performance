@@ -344,6 +344,7 @@ constexpr std::array<CallSite, 6> kEdgeCalls{{
 constexpr CallSite kObjectCall{0x311E41, {0xE8,0xCA,0xE4,0xFF,0xFF,0x83,0xC4,0x08}};
 constexpr CallSite kProcessCall{0x13C1AB, {0xE8,0xE0,0x5B,0x1D,0x00,0xA0,0x88,0x30}};
 constexpr CallSite kRenderVolumesCall{0x3114D8, {0xE8,0x73,0xF8,0xFF,0xFF,0x8B,0x15,0x24}};
+constexpr CallSite kTouchBoundCall{0x1344CF, {0xE8,0x1C,0xF0,0xFF,0xFF,0x0F,0xBF,0x4E}};
 
 bool ReadableImageCode(std::uintptr_t rva, std::size_t length) noexcept
 {
@@ -510,6 +511,16 @@ bool NativeRayMatches() noexcept
            MatchesFunction(0x15E6D0, 0x20, 0x0D7CDF22B23B26C9ull, raw);
 }
 
+bool NativeTouchBoundsMatch() noexcept
+{
+    constexpr std::array<std::uintptr_t, 0> raw{};
+    return imageBase == 0x400000 &&
+           MatchesFunction(0x1344B0, 0x8A, 0x57C0C981DDA4B1B3ull, raw) &&
+           MatchesFunction(0x00122A, 0x0C, 0x48FCCE683B23FE11ull, raw) &&
+           MatchesFunction(0x1334F0, 0x6B, 0xC3EFE853A2B5BFE0ull, raw) &&
+           MatchesFunction(0x14ECE0, 0x40, 0xEFDAEF46AD0BFB09ull, raw);
+}
+
 void InstallRayScan() noexcept
 {
     constexpr auto entry = 0x17AF8;
@@ -557,8 +568,9 @@ void Install(HMODULE module) noexcept
     const bool shadowMatches = std::all_of(kEdgeCalls.begin(), kEdgeCalls.end(), &Matches);
     const bool collisionMatches = NativeCollisionMatches();
     const bool rayMatches = NativeRayMatches();
+    const bool boundsMatch = NativeTouchBoundsMatch();
     const bool renderMatches = NativeStencilRenderMatches();
-    if (!shadowMatches && !collisionMatches && !rayMatches && !renderMatches)
+    if (!shadowMatches && !collisionMatches && !rayMatches && !boundsMatch && !renderMatches)
         return;
 
     HMODULE pinned = nullptr;
@@ -570,6 +582,12 @@ void Install(HMODULE module) noexcept
         InstallCollision();
     if (rayMatches)
         InstallRayScan();
+    if (boundsMatch)
+    {
+        WritableCode bounds(kTouchBoundCall.rva, 5);
+        if (bounds)
+            Redirect(kTouchBoundCall, &collision::ReuseBoundCentre);
+    }
     if (renderMatches)
     {
         WritableCode render(kRenderVolumesCall.rva, 5);
