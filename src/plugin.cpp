@@ -487,9 +487,11 @@ bool NativeContactMatches() noexcept
 void InstallCollision() noexcept
 {
     constexpr auto forward = 0x18B15;
-    constexpr auto reverse = 0x19A66;
+    // The reverse scan branches back to 0x19A68. Redirect its entry test
+    // instead of overwriting instructions inside the native loop.
+    constexpr auto reverse = 0x19A5E;
     WritableCode forwardCode(forward, 10);
-    WritableCode reverseCode(reverse, 5);
+    WritableCode reverseCode(reverse, 8);
     if (!forwardCode || !reverseCode)
         return;
 
@@ -503,7 +505,7 @@ void InstallCollision() noexcept
         std::memset(code + 5, 0x90, size - 5);
     };
     jump(forward, &collision::ScanForward, 10);
-    jump(reverse, &collision::ScanReverse, 5);
+    jump(reverse, &collision::ScanReverse, 8);
     if (NativeContactMatches())
     {
         constexpr auto refine = 0x19BC0;

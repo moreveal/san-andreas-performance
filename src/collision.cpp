@@ -536,7 +536,7 @@ const std::uintptr_t forwardDone = 0x418C88;
 const std::uintptr_t forwardUngrouped = 0x418C3B;
 const std::uintptr_t forwardGrouped = 0x418B1F;
 const std::uintptr_t reverseDone = 0x419AB0;
-const std::uintptr_t reverseOriginal = 0x419A6B;
+const std::uintptr_t reverseOriginal = 0x419A66;
 const std::uintptr_t refineOriginal = 0x419BC6;
 }
 
@@ -577,6 +577,9 @@ __declspec(naked) void ScanReverse()
 {
     __asm
     {
+        xor esi, esi
+        cmp word ptr [ebp+4], si
+        jle done
         cmp word ptr [ebp+4], kMinimumFaces
         jl original
         cmp dword ptr [esp+0x28], 0
@@ -593,12 +596,11 @@ __declspec(naked) void ScanReverse()
         mov edx, [esp+0xC]
         mov [edx+0x28], eax
         popad
+    done:
         jmp dword ptr [reverseDone]
     restoreOriginal:
         popad
     original:
-        xor edi, edi
-        mov edx, [ebp+0x1C]
         jmp dword ptr [reverseOriginal]
     }
 }
