@@ -6,6 +6,7 @@
 #include <cwchar>
 #include <new>
 
+#include "audio_runtime.h"
 #include "stencil.h"
 
 namespace
@@ -488,6 +489,9 @@ void Install(HMODULE module) noexcept
 BOOL WINAPI DllMain(HMODULE module, DWORD reason, LPVOID)
 {
     if (reason == DLL_PROCESS_ATTACH)
+    {
         Install(module);
+        StartAudioRuntime(module);
+    }
     return TRUE;
 }

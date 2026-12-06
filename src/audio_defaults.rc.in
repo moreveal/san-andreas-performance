@@ -1,0 +1,4 @@
+#include <windows.h>
+#include "@audio_runtime_SOURCE_DIR@/src/resource.h"
+
+IDR_DEFAULT_INI RCDATA "@audio_runtime_SOURCE_DIR@/Config/AudioRuntime.ini"

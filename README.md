@@ -1,12 +1,12 @@
-# Stencil Shadow Fix
+# San Andreas Parallel
 
-A GTA San Andreas 1.0 US ASI that replaces repeated linear edge searches in stencil shadows with an indexed lookup. Edge order, shadow limits, and frame timing are preserved. Use it alongside [High FPS Fixes](https://github.com/sonochiwa/sa-high-fps-fixes/releases) for high-FPS gameplay fixes.
+An ASI for GTA San Andreas 1.0 US. It plays supported sound effects on a dedicated worker and builds stencil shadows using indexed edge lookup. The game still selects sounds and handles gameplay. The audio worker uses [Audio Runtime v2.4.2](https://github.com/sonochiwa/sa-audio-runtime/releases/tag/v2.4.2).
 
 ## Installation
 
-Place `StencilShadowFix.asi` in your ASI loader's plugin directory. Normal operation requires no INI. The plugin checks the original call sites before patching them.
+Replace `StencilShadowFix.asi` in your ASI loader's plugin directory. Install [High FPS Fixes](https://github.com/sonochiwa/sa-high-fps-fixes/releases) alongside it. The audio worker is included in `StencilShadowFix.asi`. If the standalone `AudioRuntime.asi` is already loaded, it provides the audio worker.
 
-Optional worker mode builds the sides of large world-object shadows from private snapshots. Put `StencilShadowFix.ini` beside the ASI and set `WorkerThreads=1` to test it. This mode requires the original stencil routines and defaults to off.
+Type `AUDIORUNTIME` in game to toggle the audio worker. Optional `WorkerThreads=1` in `StencilShadowFix.ini` also moves large world-object shadow meshes to workers. Incompatible patch sites use the game's existing code.
 
 ## Build
 
@@ -16,4 +16,4 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-Output is `build/Release/StencilShadowFix.asi`.
+Output is `build/Release/StencilShadowFix.asi`. Include `THIRD_PARTY_NOTICES.txt` when distributing the binary.
