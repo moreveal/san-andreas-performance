@@ -441,6 +441,15 @@ void Redirect(const CallSite& site, Hook hook) noexcept
     std::memcpy(reinterpret_cast<void*>(address + 1), &relative, sizeof(relative));
 }
 
+void RedirectJump(std::uintptr_t rva, void (*hook)(), std::size_t size) noexcept
+{
+    auto* code = reinterpret_cast<std::uint8_t*>(imageBase + rva);
+    const std::uint32_t relative = reinterpret_cast<std::uintptr_t>(hook) - (imageBase + rva + 5);
+    code[0] = 0xE9;
+    std::memcpy(code + 1, &relative, sizeof(relative));
+    std::memset(code + 5, 0x90, size - 5);
+}
+
 bool NativeStencilRenderMatches() noexcept
 {
     constexpr std::array<std::uintptr_t, 0> raw{};
@@ -491,6 +500,24 @@ bool NativeContactMatches() noexcept
            MatchesFunction(0x16BA0, 0x8CF, 0x13FBA4855E97EB18ull, raw);
 }
 
+bool NativeRayMatches() noexcept
+{
+    constexpr std::array<std::uintptr_t, 0> raw{};
+    return imageBase == 0x400000 &&
+           MatchesFunction(0x17950, 0x29B, 0x2E75CB6CB16EFC17ull, raw) &&
+           MatchesFunction(0x140F0, 0x6E8, 0x54C36B326FD4DD28ull, raw) &&
+           MatchesFunction(0x15E6B0, 0x20, 0x99DFD4D4B37D7B3Cull, raw) &&
+           MatchesFunction(0x15E6D0, 0x20, 0x0D7CDF22B23B26C9ull, raw);
+}
+
+void InstallRayScan() noexcept
+{
+    constexpr auto entry = 0x17AF8;
+    WritableCode code(entry, 8);
+    if (code)
+        RedirectJump(entry, &collision::StartRayScan, 8);
+}
+
 void InstallCollision() noexcept
 {
     constexpr auto forward = 0x18B15;
@@ -503,23 +530,15 @@ void InstallCollision() noexcept
         return;
 
     // Keep both original loops available for small batches and fallbacks.
-    auto jump = [](std::uintptr_t rva, void (*hook)(), std::size_t size)
-    {
-        auto* code = reinterpret_cast<std::uint8_t*>(imageBase + rva);
-        const std::uint32_t offset = reinterpret_cast<std::uintptr_t>(hook) - (imageBase + rva + 5);
-        code[0] = 0xE9;
-        std::memcpy(code + 1, &offset, sizeof(offset));
-        std::memset(code + 5, 0x90, size - 5);
-    };
-    jump(forward, &collision::ScanForward, 10);
-    jump(reverse, &collision::ScanReverse, 8);
+    RedirectJump(forward, &collision::ScanForward, 10);
+    RedirectJump(reverse, &collision::ScanReverse, 8);
     if (NativeContactMatches())
     {
         constexpr auto refine = 0x19BC0;
         WritableCode refineCode(refine, 0x68);
         if (refineCode)
         {
-            jump(refine, &collision::RefineReverseContacts, 6);
+            RedirectJump(refine, &collision::RefineReverseContacts, 6);
             // Read the selected face list at [esp+14h] and its length at
             // [esp+3Ch]. Both frame slots are unused by the native loop.
             const std::uint8_t selectedFace[] = {0x8B, 0x44, 0x24, 0x14, 0x8B, 0x04, 0xB8};
@@ -537,8 +556,9 @@ void Install(HMODULE module) noexcept
         return;
     const bool shadowMatches = std::all_of(kEdgeCalls.begin(), kEdgeCalls.end(), &Matches);
     const bool collisionMatches = NativeCollisionMatches();
+    const bool rayMatches = NativeRayMatches();
     const bool renderMatches = NativeStencilRenderMatches();
-    if (!shadowMatches && !collisionMatches && !renderMatches)
+    if (!shadowMatches && !collisionMatches && !rayMatches && !renderMatches)
         return;
 
     HMODULE pinned = nullptr;
@@ -548,6 +568,8 @@ void Install(HMODULE module) noexcept
 
     if (collisionMatches)
         InstallCollision();
+    if (rayMatches)
+        InstallRayScan();
     if (renderMatches)
     {
         WritableCode render(kRenderVolumesCall.rva, 5);

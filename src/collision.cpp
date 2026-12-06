@@ -10,6 +10,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <new>
+#include <unordered_map>
+#include <vector>
 
 namespace collision
 {
@@ -532,12 +536,295 @@ void __cdecl PrepareReverseContact(const Model* model, std::byte* frame) noexcep
     Local<unsigned>(frame, 0x3C) = count;
 }
 
+enum : unsigned
+{
+    kMinimumRayFaces = 192,
+    kRayCacheEntries = 64,
+    kEndOfRayFaces = 0xFFFF,
+};
+
+struct Line
+{
+    float start[3];
+    float startSize;
+    float end[3];
+    float endSize;
+};
+
+static_assert(offsetof(Line, end) == 0x10);
+
+struct alignas(16) RayPlanes
+{
+    float x[4]{}, y[4]{}, z[4]{}, distance[4]{};
+};
+
+struct RayIndex
+{
+    std::vector<Plane> source;
+    std::vector<RayPlanes> planes;
+    std::vector<std::uint16_t> groupOffsets;
+    std::vector<std::uint16_t> faces;
+};
+
+RayIndex BuildRayIndex(std::vector<Plane> planes)
+{
+    RayIndex index;
+    index.source = std::move(planes);
+    const auto count = static_cast<unsigned>(index.source.size());
+    index.faces.resize(count);
+
+    std::unordered_map<std::uint64_t, unsigned> groups;
+    groups.reserve(count);
+    std::vector<std::uint16_t> faceGroups(count);
+    for (unsigned face = 0; face < count; ++face)
+    {
+        const auto& plane = index.source[face];
+        std::uint64_t key;
+        std::memcpy(&key, &plane, sizeof(key)); // Only the normal and distance participate.
+        const auto [entry, inserted] = groups.try_emplace(key, static_cast<unsigned>(groups.size()));
+        const auto group = entry->second;
+        faceGroups[face] = static_cast<std::uint16_t>(group);
+        if (!inserted)
+            continue;
+        const auto lane = group % 4;
+        if (lane == 0)
+            index.planes.emplace_back();
+        auto& packet = index.planes.back();
+        packet.x[lane] = plane.x * (1.f / 4096.f);
+        packet.y[lane] = plane.y * (1.f / 4096.f);
+        packet.z[lane] = plane.z * (1.f / 4096.f);
+        packet.distance[lane] = plane.distance * (1.f / 128.f);
+    }
+
+    index.groupOffsets.resize(groups.size() + 1);
+    for (const auto group : faceGroups)
+        ++index.groupOffsets[group + 1];
+    for (std::size_t i = 1; i < index.groupOffsets.size(); ++i)
+        index.groupOffsets[i] += index.groupOffsets[i - 1];
+    auto next = index.groupOffsets;
+    for (unsigned face = 0; face < count; ++face)
+        index.faces[next[faceGroups[face]]++] = static_cast<std::uint16_t>(face);
+    return index;
+}
+
+struct RayBuild
+{
+    RayIndex index;
+    std::atomic<bool> ready{false};
+};
+
+std::atomic<unsigned> rayBuilds{0};
+
+void CALLBACK BuildRayIndexWorker(PTP_CALLBACK_INSTANCE, void* context) noexcept
+{
+    const std::unique_ptr<std::shared_ptr<RayBuild>> owner(static_cast<std::shared_ptr<RayBuild>*>(context));
+    auto& build = **owner;
+    try
+    {
+        build.index = BuildRayIndex(std::move(build.index.source));
+    }
+    catch (const std::bad_alloc&)
+    {
+        build.index = {};
+    }
+    build.ready.store(true, std::memory_order_release);
+    rayBuilds.fetch_sub(1, std::memory_order_relaxed);
+}
+
+std::shared_ptr<RayBuild> QueueRayIndex(const Plane* planes, unsigned count) noexcept
+{
+    constexpr unsigned maxBuilds = 4;
+    if (rayBuilds.fetch_add(1, std::memory_order_relaxed) < maxBuilds)
+    {
+        try
+        {
+            auto build = std::make_shared<RayBuild>();
+            // Copy while the caller owns the game data. Workers never keep
+            // pointers into the plane pool or wait on the collision thread.
+            build->index.source.assign(planes, planes + count);
+            auto context = std::make_unique<std::shared_ptr<RayBuild>>(build);
+            if (TrySubmitThreadpoolCallback(&BuildRayIndexWorker, context.get(), nullptr))
+            {
+                context.release();
+                return build;
+            }
+        }
+        catch (const std::bad_alloc&) {}
+    }
+    rayBuilds.fetch_sub(1, std::memory_order_relaxed);
+    return {};
+}
+
+struct RayCacheEntry
+{
+    const Model* model = nullptr;
+    unsigned observations = 0;
+    std::uint64_t lastUsed = 0;
+    RayIndex index;
+    std::shared_ptr<RayBuild> pending;
+};
+
+struct RayCache
+{
+    std::array<RayCacheEntry, kRayCacheEntries> entries;
+    std::array<std::uint16_t, kMaximumFaces + 1> selected;
+    RayCacheEntry* previous = nullptr;
+    std::uint64_t tick = 0;
+};
+
+thread_local RayCache rayCache;
+
+const RayIndex* FindRayIndex(const Model& model) noexcept
+{
+    auto& cache = rayCache;
+    auto* entry = cache.previous;
+    if (!entry || entry->model != &model)
+    {
+        entry = &cache.entries.front();
+        for (auto& candidate : cache.entries)
+        {
+            if (candidate.model == &model)
+            {
+                entry = &candidate;
+                break;
+            }
+            if (candidate.lastUsed < entry->lastUsed)
+                entry = &candidate;
+        }
+        cache.previous = entry;
+    }
+    entry->lastUsed = ++cache.tick;
+    if (entry->model != &model)
+    {
+        entry->model = &model;
+        entry->index = {};
+        entry->pending.reset();
+        entry->observations = 0;
+    }
+
+    const auto count = static_cast<unsigned>(model.triangles);
+    auto& index = entry->index;
+    if (entry->pending)
+    {
+        if (!entry->pending->ready.load(std::memory_order_acquire))
+            return nullptr;
+        index = std::move(entry->pending->index);
+        entry->pending.reset();
+    }
+    if (!index.source.empty())
+    {
+        // The game's plane pool can recycle an address. Validate the current
+        // contents even when the CColData and its plane pointer are reused.
+        if (index.source.size() == count &&
+            std::memcmp(index.source.data(), model.planes, count * sizeof(Plane)) == 0)
+            return &index;
+        index = {};
+        entry->observations = 0;
+    }
+    if (entry->observations < 2)
+        ++entry->observations;
+    else
+        entry->pending = QueueRayIndex(model.planes, count);
+    return nullptr;
+}
+
+unsigned SameSide(const RayPlanes& planes, const __m128* start, const __m128* end) noexcept
+{
+    const auto sign = _mm_set1_ps(-0.f);
+    const auto nx = _mm_load_ps(planes.x);
+    const auto ny = _mm_load_ps(planes.y);
+    const auto nz = _mm_load_ps(planes.z);
+    const auto distance = _mm_load_ps(planes.distance);
+    const auto classify = [&](const __m128* point, __m128& positive, __m128& negative) {
+        const auto x = _mm_mul_ps(nx, point[0]);
+        const auto y = _mm_mul_ps(ny, point[1]);
+        const auto z = _mm_mul_ps(nz, point[2]);
+        const auto dot = _mm_sub_ps(_mm_add_ps(_mm_add_ps(x, y), z), distance);
+        const auto magnitude = _mm_add_ps(_mm_add_ps(_mm_andnot_ps(sign, x), _mm_andnot_ps(sign, y)),
+                                          _mm_add_ps(_mm_andnot_ps(sign, z), _mm_andnot_ps(sign, distance)));
+        // Bound the difference from the game's mixed x87/spilled-float test.
+        const auto slack = _mm_mul_ps(_mm_add_ps(magnitude, _mm_set1_ps(1.f)), _mm_set1_ps(5e-6f));
+        positive = _mm_cmpgt_ps(dot, slack);
+        negative = _mm_cmplt_ps(dot, _mm_xor_ps(slack, sign));
+    };
+    __m128 sp, sn, ep, en;
+    classify(start, sp, sn);
+    classify(end, ep, en);
+    return static_cast<unsigned>(_mm_movemask_ps(_mm_or_ps(_mm_and_ps(sp, ep), _mm_and_ps(sn, en))));
+}
+
+const std::uint16_t* __cdecl PrepareRayFaces(const Model* model, const Line* line) noexcept
+{
+    const auto count = static_cast<unsigned>(model->triangles);
+    if (count > kMaximumFaces || !model->planes || !UsesOriginalPlaneScales() ||
+        !NativeBytes(0x4140F0, "\x83\xEC\x44\x8B\x4C\x24\x54", 7))
+        return nullptr;
+    unsigned short control;
+    __asm fnstcw control
+    if ((control & 0x3F) != 0x3F || (_mm_getcsr() & 0x1F80) != 0x1F80)
+        return nullptr;
+    __m128 start[3], end[3];
+    for (unsigned axis = 0; axis < 3; ++axis)
+    {
+        const auto a = line->start[axis], b = line->end[axis];
+        if (!(std::abs(a) <= 65536.f && std::abs(b) <= 65536.f))
+            return nullptr;
+        start[axis] = _mm_set1_ps(a);
+        end[axis] = _mm_set1_ps(b);
+    }
+    const auto* index = FindRayIndex(*model);
+    if (!index)
+        return nullptr;
+
+    std::array<std::uint32_t, kMaximumFaces / 32> keep{};
+    unsigned selected = 0;
+    for (unsigned group = 0; group < index->planes.size(); ++group)
+    {
+        const auto rejected = SameSide(index->planes[group], start, end);
+        for (unsigned mask = (~rejected) & 15; mask != 0; mask &= mask - 1)
+        {
+            unsigned long lane;
+            _BitScanForward(&lane, mask);
+            const auto plane = group * 4 + lane;
+            if (plane + 1 >= index->groupOffsets.size())
+                break;
+            const auto first = index->groupOffsets[plane], last = index->groupOffsets[plane + 1];
+            selected += last - first;
+            if (selected * 4 >= count * 3)
+                return nullptr;
+            for (unsigned i = first; i < last; ++i)
+            {
+                const auto face = index->faces[i];
+                keep[face / 32] |= 1u << (face % 32);
+            }
+        }
+    }
+
+    // Feed the native loop in face order, including its material predicates,
+    // closest-contact tie breaking and crossing counter.
+    auto* next = rayCache.selected.data();
+    for (unsigned word = 0; word < (count + 31) / 32; ++word)
+        for (auto bits = keep[word]; bits != 0; bits &= bits - 1)
+        {
+            unsigned long lane;
+            _BitScanForward(&lane, bits);
+            *next++ = static_cast<std::uint16_t>(word * 32 + lane);
+        }
+    *next = kEndOfRayFaces;
+    return rayCache.selected.data();
+}
+
 const std::uintptr_t forwardDone = 0x418C88;
 const std::uintptr_t forwardUngrouped = 0x418C3B;
 const std::uintptr_t forwardGrouped = 0x418B1F;
 const std::uintptr_t reverseDone = 0x419AB0;
 const std::uintptr_t reverseOriginal = 0x419A66;
 const std::uintptr_t refineOriginal = 0x419BC6;
+const std::uintptr_t rayOriginal = 0x417B00;
+const std::uintptr_t rayDone = 0x417B7A;
+const std::uintptr_t rayTriangle = 0x4140F0;
+const std::uintptr_t raySeeThrough = 0x55E6B0;
+const std::uintptr_t rayShootThrough = 0x55E6D0;
 }
 
 __declspec(naked) void ScanForward()
@@ -637,6 +924,86 @@ __declspec(naked) void RefineReverseContacts()
         mov eax, [esp+0x3C]
         xor edi, edi
         jmp dword ptr [refineOriginal]
+    }
+}
+
+__declspec(naked) void StartRayScan()
+{
+    __asm
+    {
+        cmp word ptr [esi+4], kMinimumRayFaces
+        jl stock
+        sub esp, 0x300
+        pushad
+        mov eax, [esp+0xC]
+        add eax, 0x328
+        push eax
+        push esi
+        call PrepareRayFaces
+        add esp, 8
+        mov [esp+0x14], eax
+        popad
+        add esp, 0x300
+        test edx, edx
+        jz stock
+    next:
+        movzx edi, word ptr [edx]
+        cmp edi, kEndOfRayFaces
+        je done
+        add edx, 2
+        // This slot is reused for the output vector after the native loop.
+        mov [esp+0x20], edx
+        // Mirror the guarded loop body on this stack. Only the source of the
+        // next face changes, so the original loop is untouched for fallbacks.
+        cmp byte ptr [esp+0x60], 0
+        je checkShoot
+        mov edx, [esi+0x18]
+        movzx eax, byte ptr [edx+edi*8+6]
+        push eax
+        mov ecx, 0xB79538
+        call dword ptr [raySeeThrough]
+        test al, al
+        jne advance
+    checkShoot:
+        cmp byte ptr [esp+0x64], 0
+        je testFace
+        mov ecx, [esi+0x18]
+        movzx edx, byte ptr [ecx+edi*8+6]
+        push edx
+        mov ecx, 0xB79538
+        call dword ptr [rayShootThrough]
+        test al, al
+        jne advance
+    testFace:
+        mov ecx, [esi+0x1C]
+        mov edx, [esi+0x18]
+        lea ebp, [edi+edi*4]
+        lea ecx, [ecx+ebp*2]
+        push 0
+        lea eax, [esp+0x58]
+        push eax
+        push ebx
+        push ecx
+        mov ecx, [esi+0x14]
+        lea eax, [edx+edi*8]
+        push eax
+        push ecx
+        lea edx, [esp+0x40]
+        push edx
+        call dword ptr [rayTriangle]
+        add esp, 0x1C
+        test al, al
+        je advance
+        mov eax, 0x9655D0
+        inc dword ptr [eax]
+    advance:
+        mov edx, [esp+0x20]
+        jmp next
+    stock:
+        xor ebp, ebp
+        jmp dword ptr [rayOriginal]
+    done:
+        jmp dword ptr [rayDone]
     }
 }
 }
