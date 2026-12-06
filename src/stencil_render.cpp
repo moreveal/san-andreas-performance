@@ -1,5 +1,6 @@
 #include "stencil_render.h"
 #include "stencil_d3d9.h"
+#include "performance_mode.h"
 
 namespace stencil
 {
@@ -36,6 +37,9 @@ bool HasLargeBatch(const ShadowObject* volume) noexcept
 
 bool __cdecl RenderSinglePass(const std::uint32_t* color) noexcept
 {
+    if (!performance::IsEnabled())
+        return false;
+
     using FlushStates = void (__cdecl*)();
     using SetRwState = int (__cdecl*)(int state, void* value);
     using Transform = void* (__cdecl*)(ImmediateVertex*, unsigned, const void*, unsigned);

@@ -1,4 +1,5 @@
 #include "collision.h"
+#include "performance_mode.h"
 
 #include <array>
 #include <cstddef>
@@ -43,6 +44,11 @@ void __fastcall ReuseBoundCentre(const void* entity, void*, void* world, const v
 {
     using Transform = void (__thiscall*)(const void*, void*, const void*);
     const auto transform = reinterpret_cast<Transform>(0x5334F0);
+    if (!performance::IsEnabled())
+    {
+        transform(entity, world, local);
+        return;
+    }
     const auto& place = *static_cast<const Placeable*>(entity);
 
     unsigned short control = 0;

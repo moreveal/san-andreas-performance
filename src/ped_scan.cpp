@@ -1,7 +1,19 @@
 #include "ped_scan.h"
+#include "performance_mode.h"
 
 namespace
 {
+using performance::enabled;
+
+const unsigned kNativeMinX = 0x5FFAF5;
+const unsigned kNativeMinY = 0x5FFB53;
+const unsigned kNativeMaxX = 0x5FFBAE;
+const unsigned kNativeMaxY = 0x5FFC0C;
+const unsigned kFastMinX = 0x5FFB15;
+const unsigned kFastMinY = 0x5FFB73;
+const unsigned kFastMaxX = 0x5FFBCC;
+const unsigned kFastMaxY = 0x5FFC2B;
+
 const unsigned kBeginLinearSearch = 0x5FFD53;
 const unsigned kInsertCandidate = 0x5FFDFB;
 const unsigned kSkipCandidate = 0x5FFD74;
@@ -15,9 +27,32 @@ const float kMinimumSquaredDistance = 1.0e-30f;
 
 namespace crowd
 {
+// The displaced instructions load a coordinate or range and reserve the
+// native floor() argument on the stack. The off route replays both.
+#define SECTOR_LIMIT(name, source, original, optimized) \
+    __declspec(naked) void name()                        \
+    {                                                    \
+        __asm cmp dword ptr [enabled], 0                 \
+        __asm je stock                                   \
+        __asm jmp dword ptr [optimized]                  \
+        __asm stock:                                     \
+        __asm fld dword ptr [source]                     \
+        __asm sub esp, 8                                 \
+        __asm jmp dword ptr [original]                   \
+    }
+
+SECTOR_LIMIT(MinSectorX, esi, kNativeMinX, kFastMinX)
+SECTOR_LIMIT(MinSectorY, esi+4, kNativeMinY, kFastMinY)
+SECTOR_LIMIT(MaxSectorX, esp+10h, kNativeMaxX, kFastMaxX)
+SECTOR_LIMIT(MaxSectorY, esp+10h, kNativeMaxY, kFastMaxY)
+#undef SECTOR_LIMIT
+
 __declspec(naked) void InitializeDistanceScan()
 {
     __asm {
+        xor ecx, ecx
+        cmp dword ptr [enabled], 0
+        je readScanCode
         // The scanner has consumed its ped pointer. Its low byte now holds
         // the player flag, and the next byte is unused for the rest of the scan.
         // Leave unmasked floating-point environments on the stock path.
@@ -29,7 +64,6 @@ __declspec(naked) void InitializeDistanceScan()
         add esp, 4
         and eax, 3Fh
         and edx, 1F80h
-        xor ecx, ecx
         cmp eax, 3Fh
         jne readScanCode
         cmp edx, 1F80h

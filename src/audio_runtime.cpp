@@ -1,18 +1,59 @@
 #include "audio_runtime.h"
 
+#include "performance_mode.h"
 #include "modules/runtime_bootstrap.h"
 #include "modules/runtime_context.h"
 
+bool ConsumeEmbeddedAudioCommand();
+
+bool CheatCommandConsume()
+{
+    return ConsumeEmbeddedAudioCommand() && performance::IsEnabled();
+}
+
 namespace
 {
+SRWLOCK audioModeLock = SRWLOCK_INIT;
+bool embeddedReady = false;
+bool savedAudioEnabled = true;
+bool audioActive = true;
+
+void ApplyMode(bool active) noexcept
+{
+    if (audioActive == active)
+        return;
+    if (!active)
+        savedAudioEnabled = AudioConfigIsEnabled();
+    AudioConfigOverrideEnabled(active && savedAudioEnabled);
+    runtime::ApplyRuntimeState();
+    audioActive = active;
+}
+
 DWORD WINAPI StartAudioWorker(void* module)
 {
     if (GetModuleHandleW(L"AudioRuntime.asi"))
         return 0;
 
     runtime::gModule = static_cast<HMODULE>(module);
-    return runtime::WorkerThread(nullptr);
+    const auto result = runtime::WorkerThread(nullptr);
+    if (result == 0)
+    {
+        AcquireSRWLockExclusive(&audioModeLock);
+        embeddedReady = true;
+        if (!performance::IsEnabled())
+            ApplyMode(false);
+        ReleaseSRWLockExclusive(&audioModeLock);
+    }
+    return result;
 }
+}
+
+void SetAudioPerformanceMode(bool active) noexcept
+{
+    AcquireSRWLockExclusive(&audioModeLock);
+    if (embeddedReady)
+        ApplyMode(active);
+    ReleaseSRWLockExclusive(&audioModeLock);
 }
 
 void StartAudioRuntime(HMODULE module) noexcept

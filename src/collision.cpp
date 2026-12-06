@@ -1,4 +1,5 @@
 #include "collision.h"
+#include "performance_mode.h"
 
 #include <windows.h>
 #include <emmintrin.h>
@@ -19,6 +20,7 @@ namespace collision
 {
 namespace
 {
+using performance::enabled;
 enum : unsigned
 {
     kMinimumFaces = 96,
@@ -831,6 +833,8 @@ __declspec(naked) void ScanForward()
 {
     __asm
     {
+        cmp dword ptr [enabled], 0
+        je original
         cmp word ptr [ebx+4], kMinimumFaces
         jl original
         pushad
@@ -867,6 +871,8 @@ __declspec(naked) void ScanReverse()
         xor esi, esi
         cmp word ptr [ebp+4], si
         jle done
+        cmp dword ptr [enabled], 0
+        je original
         cmp word ptr [ebp+4], kMinimumFaces
         jl original
         cmp dword ptr [esp+0x28], 0
@@ -899,6 +905,8 @@ __declspec(naked) void RefineReverseContacts()
         mov eax, [esp+0x28]
         mov [esp+0x3C],eax
         mov dword ptr [esp+0x14],0x965B30
+        cmp dword ptr [enabled], 0
+        je original
         cmp eax, 6
         jl original
         cmp dword ptr [esp+0x2C], 8
@@ -931,6 +939,8 @@ __declspec(naked) void StartRayScan()
 {
     __asm
     {
+        cmp dword ptr [enabled], 0
+        je stock
         cmp word ptr [esi+4], kMinimumRayFaces
         jl stock
         sub esp, 0x300

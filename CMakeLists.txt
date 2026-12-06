@@ -32,6 +32,9 @@ add_library(AudioRuntimeCore STATIC
     "${minhook_dir}/src/trampoline.c"
     "${minhook_dir}/src/hde/hde32.c"
 )
+# Route the embedded audio shortcut through the ASI's performance switch.
+set_source_files_properties("${audio_runtime_SOURCE_DIR}/src/cheat_command.cpp"
+    PROPERTIES COMPILE_DEFINITIONS "CheatCommandConsume=ConsumeEmbeddedAudioCommand")
 target_include_directories(AudioRuntimeCore PUBLIC
     "${audio_runtime_SOURCE_DIR}/src"
     "${minhook_dir}/include"
@@ -48,6 +51,7 @@ add_library(SanAndreasParallel MODULE
     src/collision.cpp
     src/collision_bounds.cpp
     src/ped_scan.cpp
+    src/performance_mode.cpp
     src/stencil_render.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/audio_defaults.rc"
 )

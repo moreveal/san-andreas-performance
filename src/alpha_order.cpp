@@ -1,4 +1,5 @@
 #include "alpha_order.h"
+#include "performance_mode.h"
 
 #include <algorithm>
 #include <array>
@@ -54,6 +55,9 @@ class AlphaIndex
 public:
     Link* Find(List& list, const RenderItem& item) noexcept
     {
+        if (!performance::IsEnabled())
+            return UseNative();
+
         Link* const head = list.usedHead.next;
         Link* const tail = list.usedTail.previous;
         Link* const free = list.freeHead.next;

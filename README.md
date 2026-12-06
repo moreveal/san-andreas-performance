@@ -14,7 +14,9 @@ A performance ASI for GTA San Andreas 1.0 US. It reduces simulation and renderin
 
 Put `SanAndreasParallel.asi` in your ASI loader's plugin directory. Remove the previous `StencilShadowFix.asi` when upgrading. Install High FPS Fixes alongside it. [High FPS Fixes releases](https://github.com/sonochiwa/sa-high-fps-fixes/releases)
 
-Type `AUDIORUNTIME` in game to toggle the audio worker. If `AudioRuntime.asi` is already loaded, it provides the audio worker. Set `WorkerThreads=1` in `SanAndreasParallel.ini` to move large world-object shadow meshes to workers. Settings from `StencilShadowFix.ini` carry over. Incompatible patch sites use the game's existing code.
+Press **Ctrl+F11** in game to switch between optimized and original engine paths. The ASI starts enabled every session. The HUD confirms each switch. High FPS Fixes runs independently.
+
+Type `AUDIORUNTIME` while the ASI is enabled to toggle the embedded audio worker. A separately loaded `AudioRuntime.asi` keeps its own switch. Set `WorkerThreads=1` in `SanAndreasParallel.ini` to move large world-object shadow meshes to workers. Settings from `StencilShadowFix.ini` carry over. Incompatible patch sites use the game's existing code.
 
 ## Build
 

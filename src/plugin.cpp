@@ -11,6 +11,7 @@
 #include "audio_runtime.h"
 #include "collision.h"
 #include "ped_scan.h"
+#include "performance_mode.h"
 #include "stencil.h"
 #include "stencil_render.h"
 
@@ -20,6 +21,7 @@ using stencil::Edge;
 using stencil::EdgeIndex;
 using stencil::ShadowObject;
 using stencil::Vec3;
+using performance::enabled;
 
 static_assert(sizeof(void*) == 4 && sizeof(Edge) == 4 && sizeof(Vec3) == 12);
 
@@ -65,6 +67,8 @@ constexpr auto kObjectRva = 0x310310;
 constexpr auto kProcessRva = 0x311D90;
 constexpr auto kWorldScratchRva = 0x86A178;
 constexpr auto kSunRva = 0x4D5244;
+constexpr auto kGameProcessRva = 0x13BEE0;
+std::uintptr_t nativeEdge = 0;
 
 struct Batch
 {
@@ -216,6 +220,8 @@ __declspec(naked) void EdgeHook()
     // The next edge call can reuse ECX and EDX without reloading them.
     __asm
     {
+        cmp dword ptr [enabled], 0
+        je original
         movzx eax, word ptr [esp+4]
         push ecx
         push edx
@@ -229,6 +235,8 @@ __declspec(naked) void EdgeHook()
         pop edx
         pop ecx
         ret
+    original:
+        jmp dword ptr [nativeEdge]
     }
 }
 
@@ -294,7 +302,7 @@ bool __cdecl ObjectHook(ShadowObject* object, void* camera) noexcept
 bool __cdecl ProcessHook(void* camera) noexcept
 {
     const auto original = reinterpret_cast<Process>(imageBase + kProcessRva);
-    if (frame)
+    if (!performance::IsEnabled() || frame)
         return original(camera);
 
     InitOnceExecuteOnce(&workerSetup, ConfigureWorkers, nullptr, nullptr);
@@ -358,6 +366,13 @@ constexpr CallSite kObjectCall{0x311E41, {0xE8,0xCA,0xE4,0xFF,0xFF,0x83,0xC4,0x0
 constexpr CallSite kProcessCall{0x13C1AB, {0xE8,0xE0,0x5B,0x1D,0x00,0xA0,0x88,0x30}};
 constexpr CallSite kRenderVolumesCall{0x3114D8, {0xE8,0x73,0xF8,0xFF,0xFF,0x8B,0x15,0x24}};
 constexpr CallSite kTouchBoundCall{0x1344CF, {0xE8,0x1C,0xF0,0xFF,0xFF,0x0F,0xBF,0x4E}};
+constexpr CallSite kGameProcessCall{0x13E981, {0xE8,0x5A,0xD5,0xFF,0xFF,0xB9,0x90,0xBC}};
+
+void __cdecl GameProcessHook() noexcept
+{
+    performance::PollShortcut();
+    reinterpret_cast<void (__cdecl*)()>(imageBase + kGameProcessRva)();
+}
 
 bool ReadableImageCode(std::uintptr_t rva, std::size_t length) noexcept
 {
@@ -547,12 +562,12 @@ void InstallPedScan() noexcept
     constexpr auto initialize = 0x1FFC39;
     constexpr auto denseSector = 0x1FFCD0;
     constexpr auto rankSearch = 0x1FFD4E;
-    struct SectorLimit { std::uintptr_t first, resume; std::size_t size; };
+    struct SectorLimit { std::uintptr_t first; void (*hook)(); std::size_t size; };
     constexpr SectorLimit floors[] = {
-        {0x1FFAF0, 0x1FFB15, 5},
-        {0x1FFB4D, 0x1FFB73, 6},
-        {0x1FFBA7, 0x1FFBCC, 7},
-        {0x1FFC05, 0x1FFC2B, 7}
+        {0x1FFAF0, &crowd::MinSectorX, 5},
+        {0x1FFB4D, &crowd::MinSectorY, 6},
+        {0x1FFBA7, &crowd::MaxSectorX, 7},
+        {0x1FFC05, &crowd::MaxSectorY, 7}
     };
     WritableCode code(floors[0].first, rankSearch + 5 - floors[0].first);
     if (!code)
@@ -561,7 +576,7 @@ void InstallPedScan() noexcept
     // Each clamp has already computed the integer sector in eax. Keep the
     // native clamp and skip the duplicate floor and conversion on its fallthrough.
     for (const auto& floor : floors)
-        RedirectJump(floor.first, reinterpret_cast<void (*)()>(imageBase + floor.resume), floor.size);
+        RedirectJump(floor.first, floor.hook, floor.size);
     RedirectJump(initialize, &crowd::InitializeDistanceScan, 6);
     RedirectJump(denseSector, &crowd::ScanDenseSector, 9);
     RedirectJump(rankSearch, &crowd::FindNearestSlot, 5);
@@ -622,6 +637,13 @@ void Install(HMODULE module) noexcept
                            reinterpret_cast<LPCWSTR>(module), &pinned))
         return;
 
+    if (imageBase == 0x400000 && Matches(kGameProcessCall))
+    {
+        WritableCode frameCall(kGameProcessCall.rva, 5);
+        if (frameCall)
+            Redirect(kGameProcessCall, &GameProcessHook);
+    }
+
     if (collisionMatches)
         InstallCollision();
     if (rayMatches)
@@ -657,6 +679,7 @@ void Install(HMODULE module) noexcept
     WritableCode edgePage2(kEdgeCalls[3].rva, kEdgeCalls[5].rva + 5 - kEdgeCalls[3].rva);
     if (!edgePage1 || !edgePage2)
         return;
+    nativeEdge = imageBase + 0x30FA70;
     for (const auto& site : kEdgeCalls)
         Redirect(site, &EdgeHook);
 
