@@ -67,7 +67,7 @@ constexpr auto kObjectRva = 0x310310;
 constexpr auto kProcessRva = 0x311D90;
 constexpr auto kWorldScratchRva = 0x86A178;
 constexpr auto kSunRva = 0x4D5244;
-constexpr auto kGameProcessRva = 0x13BEE0;
+constexpr auto kSpriteInitRva = 0x327350;
 std::uintptr_t nativeEdge = 0;
 
 struct Batch
@@ -366,12 +366,14 @@ constexpr CallSite kObjectCall{0x311E41, {0xE8,0xCA,0xE4,0xFF,0xFF,0x83,0xC4,0x0
 constexpr CallSite kProcessCall{0x13C1AB, {0xE8,0xE0,0x5B,0x1D,0x00,0xA0,0x88,0x30}};
 constexpr CallSite kRenderVolumesCall{0x3114D8, {0xE8,0x73,0xF8,0xFF,0xFF,0x8B,0x15,0x24}};
 constexpr CallSite kTouchBoundCall{0x1344CF, {0xE8,0x1C,0xF0,0xFF,0xFF,0x0F,0xBF,0x4E}};
-constexpr CallSite kGameProcessCall{0x13E981, {0xE8,0x5A,0xD5,0xFF,0xFF,0xB9,0x90,0xBC}};
+// Idle initializes sprites before simulation. SA-MP replaces the later call
+// to CGame::Process, so the shortcut runs at the earlier, shared call site.
+constexpr CallSite kSpriteInitCall{0x13E96D, {0xE8,0xDE,0x89,0x1E,0x00,0xE8,0x89,0xAE}};
 
-void __cdecl GameProcessHook() noexcept
+void __cdecl SpriteInitHook() noexcept
 {
     performance::PollShortcut();
-    reinterpret_cast<void (__cdecl*)()>(imageBase + kGameProcessRva)();
+    reinterpret_cast<void (__cdecl*)()>(imageBase + kSpriteInitRva)();
 }
 
 bool ReadableImageCode(std::uintptr_t rva, std::size_t length) noexcept
@@ -637,11 +639,11 @@ void Install(HMODULE module) noexcept
                            reinterpret_cast<LPCWSTR>(module), &pinned))
         return;
 
-    if (imageBase == 0x400000 && Matches(kGameProcessCall))
+    if (imageBase == 0x400000 && Matches(kSpriteInitCall))
     {
-        WritableCode frameCall(kGameProcessCall.rva, 5);
+        WritableCode frameCall(kSpriteInitCall.rva, 5);
         if (frameCall)
-            Redirect(kGameProcessCall, &GameProcessHook);
+            Redirect(kSpriteInitCall, &SpriteInitHook);
     }
 
     if (collisionMatches)
