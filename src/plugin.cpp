@@ -206,9 +206,12 @@ unsigned __cdecl Toggle(Edge* list, std::uint16_t* count, unsigned a, unsigned b
 __declspec(naked) void EdgeHook()
 {
     // Original ABI is ECX = edges, EDX = count, DI = A, [ESP+4] = B.
+    // The next edge call can reuse ECX and EDX without reloading them.
     __asm
     {
         movzx eax, word ptr [esp+4]
+        push ecx
+        push edx
         push eax
         movzx eax, di
         push eax
@@ -216,6 +219,8 @@ __declspec(naked) void EdgeHook()
         push ecx
         call Toggle
         add esp, 16
+        pop edx
+        pop ecx
         ret
     }
 }
