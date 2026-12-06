@@ -1,0 +1,25 @@
+cmake_minimum_required(VERSION 3.21)
+project(StencilShadowFix LANGUAGES CXX)
+
+if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "X86")
+    message(FATAL_ERROR "Build with the MSVC x86 toolchain (Win32).")
+endif()
+
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+add_library(StencilShadowFix MODULE src/plugin.cpp)
+set_target_properties(StencilShadowFix PROPERTIES PREFIX "" SUFFIX ".asi")
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(stencil_tests tests/stencil_tests.cpp)
+    target_include_directories(stencil_tests PRIVATE src)
+    add_test(NAME stencil_tests COMMAND stencil_tests)
+endif()
+
+foreach(target StencilShadowFix stencil_tests)
+    if(TARGET ${target})
+        target_compile_features(${target} PRIVATE cxx_std_17)
+        target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+        target_compile_options(${target} PRIVATE /W4 /permissive-)
+    endif()
+endforeach()

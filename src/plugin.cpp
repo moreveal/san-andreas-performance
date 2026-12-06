@@ -1,0 +1,488 @@
+#include <windows.h>
+#include <xmmintrin.h>
+
+#include <array>
+#include <cstring>
+#include <cwchar>
+#include <new>
+
+#include "stencil.h"
+
+namespace
+{
+using stencil::Edge;
+using stencil::EdgeIndex;
+using stencil::Vec3;
+
+static_assert(sizeof(void*) == 4 && sizeof(Edge) == 4 && sizeof(Vec3) == 12);
+
+constexpr unsigned kCaptureEdges = 8192;
+constexpr unsigned kWorldVertices = 2048;
+constexpr unsigned kSideVertices = 16384;
+constexpr unsigned kBatchSize = 8;
+constexpr unsigned kMinFaces = 256;
+
+struct ShadowObject
+{
+    void* owner;
+    std::uint16_t faces;
+    std::uint8_t type, padding;
+    unsigned capacity, count;
+    Vec3* vertices;
+};
+
+static_assert(offsetof(ShadowObject, count) == 0xC && offsetof(ShadowObject, vertices) == 0x10);
+
+struct Job
+{
+    std::array<Edge, kCaptureEdges> recorded;
+    std::array<Edge, kCaptureEdges> visible;
+    std::array<Vec3, kWorldVertices> world;
+    std::array<Vec3, kSideVertices> sides;
+    EdgeIndex index;
+    PTP_WORK work = nullptr;
+    unsigned records = 0;
+    unsigned worldCount = 0;
+    unsigned room = 0;
+    unsigned finished = 0;
+    Vec3 extrusion{};
+    unsigned mxcsr = 0;
+    ShadowObject* destination = nullptr;
+    Vec3* vertices = nullptr;
+    unsigned capCount = 0;
+};
+
+struct Capture
+{
+    Job& job;
+    Edge* list = nullptr;
+    std::uint16_t* count = nullptr;
+    bool aborted = false;
+};
+
+using Process = bool (__cdecl*)(void* camera);
+using BuildObject = bool (__cdecl*)(ShadowObject*, void* camera);
+
+std::uintptr_t imageBase = 0;
+HMODULE pluginModule = nullptr;
+constexpr auto kObjectRva = 0x310310;
+constexpr auto kProcessRva = 0x311D90;
+constexpr auto kWorldScratchRva = 0x86A178;
+constexpr auto kSunRva = 0x4D5244;
+
+struct Batch
+{
+    std::array<Job, kBatchSize> jobs;
+    TP_CALLBACK_ENVIRON environment;
+    PTP_POOL pool = nullptr;
+    unsigned count = 0;
+};
+
+thread_local Capture* capture = nullptr;
+thread_local Batch* frame = nullptr;
+thread_local EdgeIndex mainIndex;
+thread_local const Edge* lastList = nullptr;
+thread_local const std::uint16_t* lastCount = nullptr;
+thread_local unsigned expectedCount = 0;
+INIT_ONCE workerSetup = INIT_ONCE_STATIC_INIT;
+Batch* workerBatch = nullptr;
+SRWLOCK batchLock = SRWLOCK_INIT;
+
+bool WorkerSitesStillMatch() noexcept;
+
+void Run(Job& job) noexcept
+{
+    job.index.Reset();
+    std::uint16_t edges = 0;
+    for (unsigned i = 0; i < job.records; ++i)
+        job.index.Toggle(job.visible.data(), edges, job.recorded[i]);
+
+    const auto mxcsr = _mm_getcsr();
+    _mm_setcsr(job.mxcsr);
+    job.finished = stencil::BuildSides(job.visible.data(), edges, job.world.data(),
+                                       job.extrusion, job.sides.data(), job.room);
+    _mm_setcsr(mxcsr);
+}
+
+void CALLBACK WorkCallback(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) noexcept
+{
+    Run(*static_cast<Job*>(context));
+}
+
+BOOL CALLBACK ConfigureWorkers(PINIT_ONCE, void*, void**) noexcept
+{
+    wchar_t config[MAX_PATH];
+    const DWORD length = GetModuleFileNameW(pluginModule, config, MAX_PATH);
+    if (length < 4 || length >= MAX_PATH)
+        return TRUE;
+    std::wmemcpy(config + length - 4, L".ini", 5);
+    if (GetPrivateProfileIntW(L"Shadows", L"WorkerThreads", 0, config) != 1 ||
+        !WorkerSitesStillMatch())
+        return TRUE;
+
+    auto* batch = new (std::nothrow) Batch;
+    if (!batch)
+        return TRUE;
+    batch->pool = CreateThreadpool(nullptr);
+    if (batch->pool)
+    {
+        InitializeThreadpoolEnvironment(&batch->environment);
+        SetThreadpoolThreadMaximum(batch->pool, 3);
+        SetThreadpoolCallbackPool(&batch->environment, batch->pool);
+        for (auto& job : batch->jobs)
+        {
+            job.work = CreateThreadpoolWork(WorkCallback, &job, &batch->environment);
+            if (!job.work)
+            {
+                for (auto& previous : batch->jobs)
+                    if (previous.work)
+                        CloseThreadpoolWork(previous.work);
+                CloseThreadpool(batch->pool);
+                DestroyThreadpoolEnvironment(&batch->environment);
+                delete batch;
+                return TRUE;
+            }
+        }
+        workerBatch = batch;
+    }
+    else
+        delete batch;
+    return TRUE;
+}
+
+void AbortCapture(Capture& state) noexcept
+{
+    if (state.list)
+    {
+        for (unsigned i = 0; i < state.job.records; ++i)
+            stencil::ToggleLinear(state.list, *state.count, state.job.recorded[i]);
+    }
+    state.aborted = true;
+}
+
+unsigned __cdecl Toggle(Edge* list, std::uint16_t* count, unsigned a, unsigned b) noexcept
+{
+    const Edge edge{static_cast<std::uint16_t>(a), static_cast<std::uint16_t>(b)};
+    if (capture)
+    {
+        auto& state = *capture;
+        if (!state.aborted)
+        {
+            auto& job = state.job;
+            if (!state.list)
+            {
+                state.list = list;
+                state.count = count;
+            }
+            if (state.list == list && state.count == count && *count == 0 &&
+                a < kWorldVertices && b < kWorldVertices && job.records < job.recorded.size())
+            {
+                job.recorded[job.records++] = edge;
+                const auto vertex = (a > b ? a : b) + 1;
+                if (job.worldCount < vertex)
+                    job.worldCount = vertex;
+                return 0; // All six call sites discard EAX.
+            }
+            AbortCapture(state);
+        }
+        return stencil::ToggleLinear(list, *count, edge);
+    }
+
+    if (*count == 0)
+    {
+        mainIndex.Reset();
+        lastList = list;
+        lastCount = count;
+        expectedCount = 0;
+    }
+    if (lastList != list || lastCount != count || expectedCount != *count)
+        return stencil::ToggleLinear(list, *count, edge);
+
+    const auto slot = mainIndex.Toggle(list, *count, edge);
+    expectedCount = *count;
+    return slot;
+}
+
+__declspec(naked) void EdgeHook()
+{
+    // Original ABI is ECX = edges, EDX = count, DI = A, [ESP+4] = B.
+    __asm
+    {
+        movzx eax, word ptr [esp+4]
+        push eax
+        movzx eax, di
+        push eax
+        push edx
+        push ecx
+        call Toggle
+        add esp, 16
+        ret
+    }
+}
+
+bool __cdecl ObjectHook(ShadowObject* object, void* camera) noexcept
+{
+    const auto original = reinterpret_cast<BuildObject>(imageBase + kObjectRva);
+    if (capture)
+    {
+        auto* outer = capture;
+        if (!outer->aborted)
+            AbortCapture(*outer);
+        capture = nullptr;
+        const auto result = original(object, camera);
+        capture = outer;
+        return result;
+    }
+    if (!frame || frame->count >= frame->jobs.size() || object->type != 1 ||
+        object->faces < kMinFaces || !object->vertices || camera == nullptr)
+        return original(object, camera);
+
+    const auto* world = *reinterpret_cast<const Vec3* const*>(imageBase + kWorldScratchRva);
+    if (!world)
+        return original(object, camera);
+
+    auto& job = frame->jobs[frame->count];
+    job.records = 0;
+    job.worldCount = 0;
+    Capture recorded{job};
+    capture = &recorded;
+    const auto result = original(object, camera);
+    capture = nullptr;
+    if (!result || recorded.aborted || job.records == 0 || object->count >= object->capacity)
+        return result;
+
+    const auto sun = *reinterpret_cast<const Vec3*>(imageBase + kSunRva);
+    job.extrusion = {sun.x * 60.f, sun.y * 60.f, sun.z * 60.f};
+    const unsigned room = object->capacity - object->count;
+    if (room > job.sides.size() && job.records > job.sides.size() / 6)
+    {
+        // Handle larger buffers synchronously without truncating their output.
+        job.index.Reset();
+        std::uint16_t edges = 0;
+        for (unsigned i = 0; i < job.records; ++i)
+            job.index.Toggle(job.visible.data(), edges, job.recorded[i]);
+        object->count += stencil::BuildSides(job.visible.data(), edges, world, job.extrusion,
+                                            object->vertices + object->count, room);
+        return result;
+    }
+
+    // Workers only read the snapshot and write private edge and vertex buffers.
+    std::memcpy(job.world.data(), world, job.worldCount * sizeof(Vec3));
+    job.room = room;
+    job.mxcsr = _mm_getcsr();
+    job.destination = object;
+    job.vertices = object->vertices;
+    job.capCount = object->count;
+    // Overlap side generation with the remaining stock cap work.
+    if (frame->count++ != 0)
+        SubmitThreadpoolWork(job.work);
+    return result;
+}
+
+bool __cdecl ProcessHook(void* camera) noexcept
+{
+    const auto original = reinterpret_cast<Process>(imageBase + kProcessRva);
+    if (frame)
+        return original(camera);
+
+    InitOnceExecuteOnce(&workerSetup, ConfigureWorkers, nullptr, nullptr);
+    if (!workerBatch || !TryAcquireSRWLockExclusive(&batchLock))
+        return original(camera);
+
+    // The stock side pass uses x87, while the worker uses SSE2 for float sums.
+    unsigned short controlWord = 0;
+    __asm fnstcw controlWord
+    if (((controlWord & 0x0C00u) << 3) != (_mm_getcsr() & 0x6000u))
+    {
+        ReleaseSRWLockExclusive(&batchLock);
+        return original(camera);
+    }
+
+    auto& batch = *workerBatch;
+    batch.count = 0;
+    frame = &batch;
+    const auto result = original(camera);
+    frame = nullptr;
+    if (batch.count == 0)
+    {
+        ReleaseSRWLockExclusive(&batchLock);
+        return result;
+    }
+
+    Run(batch.jobs[0]);
+    for (unsigned i = 1; i < batch.count; ++i)
+        WaitForThreadpoolWorkCallbacks(batch.jobs[i].work, FALSE);
+
+    for (unsigned i = 0; i < batch.count; ++i)
+    {
+        auto& job = batch.jobs[i];
+        auto& output = *job.destination;
+        if (output.vertices == job.vertices && output.count == job.capCount &&
+            output.capacity >= output.count && job.finished <= output.capacity - output.count)
+        {
+            std::memcpy(output.vertices + output.count, job.sides.data(), job.finished * sizeof(Vec3));
+            output.count += job.finished;
+        }
+    }
+    ReleaseSRWLockExclusive(&batchLock);
+    return result;
+}
+
+struct CallSite
+{
+    std::uintptr_t rva;
+    std::array<std::uint8_t, 8> signature;
+};
+
+constexpr std::array<CallSite, 6> kEdgeCalls{{
+    {0x30FEFC, {0xE8,0x6F,0xFB,0xFF,0xFF,0x8B,0x4C,0x24}},
+    {0x30FF10, {0xE8,0x5B,0xFB,0xFF,0xFF,0x8B,0x54,0x24}},
+    {0x30FF22, {0xE8,0x49,0xFB,0xFF,0xFF,0x8B,0x46,0x0C}},
+    {0x3106D6, {0xE8,0x95,0xF3,0xFF,0xFF,0x8B,0x4C,0x24}},
+    {0x3106EA, {0xE8,0x81,0xF3,0xFF,0xFF,0x8B,0x54,0x24}},
+    {0x3106FC, {0xE8,0x6F,0xF3,0xFF,0xFF,0x8B,0x46,0x0C}}
+}};
+constexpr CallSite kObjectCall{0x311E41, {0xE8,0xCA,0xE4,0xFF,0xFF,0x83,0xC4,0x08}};
+constexpr CallSite kProcessCall{0x13C1AB, {0xE8,0xE0,0x5B,0x1D,0x00,0xA0,0x88,0x30}};
+
+bool ReadableImageCode(std::uintptr_t rva, std::size_t length) noexcept
+{
+    const auto address = imageBase + rva;
+    MEMORY_BASIC_INFORMATION region{};
+    if (VirtualQuery(reinterpret_cast<const void*>(address), &region, sizeof(region)) != sizeof(region) ||
+        reinterpret_cast<std::uintptr_t>(region.AllocationBase) != imageBase ||
+        region.State != MEM_COMMIT || (region.Protect & PAGE_GUARD) != 0)
+        return false;
+    const auto mode = region.Protect & 0xFF;
+    return (mode == PAGE_EXECUTE_READ || mode == PAGE_EXECUTE_READWRITE || mode == PAGE_EXECUTE_WRITECOPY) &&
+           length <= region.RegionSize - (address - reinterpret_cast<std::uintptr_t>(region.BaseAddress));
+}
+
+bool Matches(const CallSite& site) noexcept
+{
+    return ReadableImageCode(site.rva, site.signature.size()) &&
+           std::memcmp(reinterpret_cast<const void*>(imageBase + site.rva),
+                       site.signature.data(), site.signature.size()) == 0;
+}
+
+template<std::size_t N>
+bool MatchesFunction(std::uintptr_t rva, std::size_t size, std::uint64_t expected,
+                     const std::array<std::uintptr_t, N>& operands) noexcept
+{
+    if (!ReadableImageCode(rva, size))
+        return false;
+    const auto* code = reinterpret_cast<const std::uint8_t*>(imageBase + rva);
+    std::uint64_t hash = 14695981039346656037ull;
+    for (std::size_t i = 0; i < size; ++i)
+    {
+        auto value = code[i];
+        for (const auto start : operands)
+            if (rva + i >= start && rva + i < start + 4)
+                value = 0;
+        hash = (hash ^ value) * 1099511628211ull;
+    }
+    return hash == expected;
+}
+
+template<class Hook>
+bool PointsTo(const CallSite& site, Hook hook) noexcept
+{
+    if (!ReadableImageCode(site.rva, site.signature.size()))
+        return false;
+    const auto address = imageBase + site.rva;
+    const auto* code = reinterpret_cast<const std::uint8_t*>(address);
+    std::uint32_t offset = 0;
+    std::memcpy(&offset, code + 1, sizeof(offset));
+    return code[0] == 0xE8 && offset == reinterpret_cast<std::uintptr_t>(hook) - (address + 5);
+}
+
+bool WorkerSitesStillMatch() noexcept
+{
+    for (const auto& site : kEdgeCalls)
+        if (!PointsTo(site, &EdgeHook))
+            return false;
+    return PointsTo(kObjectCall, &ObjectHook) && PointsTo(kProcessCall, &ProcessHook) &&
+           MatchesFunction(kObjectRva, 0x7D4, 0x07EB37A52295D844ull,
+                           std::array{kEdgeCalls[3].rva + 1, kEdgeCalls[4].rva + 1, kEdgeCalls[5].rva + 1}) &&
+           MatchesFunction(kProcessRva, 0x118, 0xE86051C2BA0287D8ull, std::array{kObjectCall.rva + 1});
+}
+
+class WritableCode
+{
+public:
+    WritableCode(std::uintptr_t start, std::size_t length) noexcept
+        : code_(reinterpret_cast<void*>(imageBase + start)), size_(length),
+          writable_(VirtualProtect(code_, size_, PAGE_EXECUTE_READWRITE, &old_) != FALSE) {}
+
+    ~WritableCode()
+    {
+        if (writable_)
+        {
+            DWORD unused = 0;
+            VirtualProtect(code_, size_, old_, &unused);
+            FlushInstructionCache(GetCurrentProcess(), code_, size_);
+        }
+    }
+
+    explicit operator bool() const noexcept { return writable_; }
+
+private:
+    void* code_;
+    std::size_t size_;
+    DWORD old_ = 0;
+    bool writable_;
+};
+
+template<class Hook>
+void Redirect(const CallSite& site, Hook hook) noexcept
+{
+    const auto address = imageBase + site.rva;
+    const std::uint32_t relative = reinterpret_cast<std::uintptr_t>(hook) - (address + 5);
+    std::memcpy(reinterpret_cast<void*>(address + 1), &relative, sizeof(relative));
+}
+
+void Install(HMODULE module) noexcept
+{
+    pluginModule = module;
+    imageBase = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+    if (!imageBase)
+        return;
+    for (const auto& site : kEdgeCalls)
+        if (!Matches(site))
+            return;
+
+    const bool pristineWorkers = Matches(kProcessCall) && Matches(kObjectCall) &&
+        MatchesFunction(kObjectRva, 0x7D4, 0x532ECA30CFAAD650ull, std::array<std::uintptr_t, 0>{}) &&
+        MatchesFunction(kProcessRva, 0x118, 0x9382886C0381BF98ull, std::array<std::uintptr_t, 0>{});
+
+    HMODULE pinned = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                           reinterpret_cast<LPCWSTR>(module), &pinned))
+        return;
+
+    WritableCode edgePage1(kEdgeCalls[0].rva, kEdgeCalls[2].rva + 5 - kEdgeCalls[0].rva);
+    WritableCode edgePage2(kEdgeCalls[3].rva, kEdgeCalls[5].rva + 5 - kEdgeCalls[3].rva);
+    if (!edgePage1 || !edgePage2)
+        return;
+    for (const auto& site : kEdgeCalls)
+        Redirect(site, &EdgeHook);
+
+    if (pristineWorkers)
+    {
+        WritableCode object(kObjectCall.rva, 5);
+        WritableCode process(kProcessCall.rva, 5);
+        if (object && process)
+        {
+            Redirect(kObjectCall, &ObjectHook);
+            Redirect(kProcessCall, &ProcessHook);
+        }
+    }
+}
+}
+
+BOOL WINAPI DllMain(HMODULE module, DWORD reason, LPVOID)
+{
+    if (reason == DLL_PROCESS_ATTACH)
+        Install(module);
+    return TRUE;
+}
