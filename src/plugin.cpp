@@ -547,7 +547,10 @@ bool NativeTouchBoundsMatch() noexcept
     return imageBase == 0x400000 &&
            MatchesFunction(0x1344B0, 0x8A, 0x57C0C981DDA4B1B3ull, raw) &&
            MatchesFunction(0x00122A, 0x0C, 0x48FCCE683B23FE11ull, raw) &&
-           MatchesFunction(0x1334F0, 0x6B, 0xC3EFE853A2B5BFE0ull, raw) &&
+           // The cache only handles placements without a matrix. Keep that
+           // branch exact and let the live transform handle the matrix path.
+           MatchesFunction(0x1334F0, 0x0A, 0xFA3C3105D8C381CAull, raw) &&
+           MatchesFunction(0x13353F, 0x1C, 0xAF43E3CB1B4260A4ull, raw) &&
            MatchesFunction(0x14ECE0, 0x40, 0xEFDAEF46AD0BFB09ull, raw);
 }
 
