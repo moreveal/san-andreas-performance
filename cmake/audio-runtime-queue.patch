@@ -16,14 +16,14 @@ index 9fe2840..f7b0547 100644
 --- a/src/backend/core.h
 +++ b/src/backend/core.h
 @@ -2,6 +2,9 @@
-
+ 
  #include "backend/prelude.h"
-
+ 
 +#include <new>
 +#include <type_traits>
 +
  namespace backend {
-
+ 
  constexpr std::uint32_t kQueueCapacity = 8192;
 @@ -111,7 +114,24 @@ extern HANDLE gWakeEvent;
  extern std::atomic<bool> gWakePending;
