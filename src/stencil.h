@@ -9,7 +9,10 @@ namespace stencil
 struct Edge
 {
     std::uint16_t a, b;
-    bool operator==(Edge other) const noexcept { return a == other.a && b == other.b; }
+    bool operator==(Edge other) const noexcept
+    {
+        return a == other.a && b == other.b;
+    }
 };
 
 inline unsigned ToggleLinear(Edge* edges, std::uint16_t& count, Edge edge) noexcept
@@ -31,7 +34,7 @@ inline unsigned ToggleLinear(Edge* edges, std::uint16_t& count, Edge edge) noexc
 // order also preserves the original output when the vertex buffer fills up.
 class EdgeIndex
 {
-public:
+  public:
     void Reset() noexcept
     {
         if (++generation_ == 0)
@@ -78,7 +81,7 @@ public:
         return index;
     }
 
-private:
+  private:
     struct Slot
     {
         std::uint32_t key, generation;
@@ -87,8 +90,7 @@ private:
 
     static std::uint32_t Key(Edge edge) noexcept
     {
-        return edge.a < edge.b ? (std::uint32_t{edge.a} << 16) | edge.b
-                               : (std::uint32_t{edge.b} << 16) | edge.a;
+        return edge.a < edge.b ? (std::uint32_t{edge.a} << 16) | edge.b : (std::uint32_t{edge.b} << 16) | edge.a;
     }
 
     Slot& Find(Edge edge) noexcept
@@ -111,11 +113,14 @@ private:
 struct Vec3
 {
     float x, y, z;
-    Vec3 operator+(Vec3 other) const noexcept { return {x + other.x, y + other.y, z + other.z}; }
+    Vec3 operator+(Vec3 other) const noexcept
+    {
+        return {x + other.x, y + other.y, z + other.z};
+    }
 };
 
-inline unsigned BuildSides(const Edge* edges, unsigned edgeCount, const Vec3* world,
-                           Vec3 extrude, Vec3* sides, unsigned slots) noexcept
+inline unsigned BuildSides(const Edge* edges, unsigned edgeCount, const Vec3* world, Vec3 extrude, Vec3* sides,
+                           unsigned slots) noexcept
 {
     unsigned n = 0;
     for (unsigned i = 0; i < edgeCount && slots - n > 6; ++i)
@@ -133,4 +138,4 @@ inline unsigned BuildSides(const Edge* edges, unsigned edgeCount, const Vec3* wo
     }
     return n;
 }
-}
+} // namespace stencil

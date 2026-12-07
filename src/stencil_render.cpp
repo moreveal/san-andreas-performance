@@ -40,11 +40,11 @@ bool __cdecl RenderSinglePass(const std::uint32_t* color) noexcept
     if (!performance::IsEnabled())
         return false;
 
-    using FlushStates = void (__cdecl*)();
-    using SetRwState = int (__cdecl*)(int state, void* value);
-    using Transform = void* (__cdecl*)(ImmediateVertex*, unsigned, const void*, unsigned);
-    using RenderTriangles = int (__cdecl*)(int primitive);
-    using Im3DEnd = int (__cdecl*)();
+    using FlushStates = void(__cdecl*)();
+    using SetRwState = int(__cdecl*)(int state, void* value);
+    using Transform = void*(__cdecl*)(ImmediateVertex*, unsigned, const void*, unsigned);
+    using RenderTriangles = int(__cdecl*)(int primitive);
+    using Im3DEnd = int(__cdecl*)();
 
     const auto* scene = *reinterpret_cast<const ShadowObject* const*>(0xC6A16C);
     auto* device = *reinterpret_cast<IDirect3DDevice9* const*>(0xC97C28);
@@ -74,8 +74,8 @@ bool __cdecl RenderSinglePass(const std::uint32_t* color) noexcept
         indexCount = 0;
         SubmitVolumes(scene, vertices, *color, [&](unsigned count) {
             vertexCount = count;
-            setState(1, nullptr); // rwRENDERSTATETEXTURERASTER
-            reinterpret_cast<void (__cdecl*)()>(0x541330)(); // Native flush callback
+            setState(1, nullptr);                           // rwRENDERSTATETEXTURERASTER
+            reinterpret_cast<void(__cdecl*)()>(0x541330)(); // Native flush callback
             if (reinterpret_cast<Transform>(0x7EF450)(vertices, count, nullptr, 0x18))
             {
                 // The native index buffer is [0, 1, 2, ...]. Both RenderWare
@@ -92,7 +92,7 @@ bool __cdecl RenderSinglePass(const std::uint32_t* color) noexcept
     setState(20, reinterpret_cast<void*>(2)); // rwRENDERSTATECULLMODE, back
     return true;
 }
-}
+} // namespace
 
 __declspec(naked) void RenderVolumesHook()
 {
@@ -105,9 +105,9 @@ __declspec(naked) void RenderVolumesHook()
         jnz drawn
         jmp dword ptr [nativeRenderVolumes]
     drawn:
-        // Both stock calls leave one cdecl argument on the stack here.
+     // Both stock calls leave one cdecl argument on the stack here.
         add esp, 4
         jmp dword ptr [afterSecondPass]
     }
 }
-}
+} // namespace stencil

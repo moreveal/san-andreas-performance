@@ -52,7 +52,7 @@ bool DistanceKey(const float& distance, std::uint32_t& key) noexcept
 
 class AlphaIndex
 {
-public:
+  public:
     Link* Find(List& list, const RenderItem& item) noexcept
     {
         if (!performance::IsEnabled())
@@ -109,7 +109,7 @@ public:
         return before;
     }
 
-private:
+  private:
     bool Build(List& list) noexcept
     {
         count_ = 0;
@@ -117,8 +117,8 @@ private:
         for (Link* link = list.usedHead.next; link != &list.usedTail; link = link->next)
         {
             std::uint32_t key = 0;
-            if (count_ == keys_.size() || link->previous != previous ||
-                !DistanceKey(link->item.distance, key) || (count_ && key < keys_[count_ - 1]))
+            if (count_ == keys_.size() || link->previous != previous || !DistanceKey(link->item.distance, key) ||
+                (count_ && key < keys_[count_ - 1]))
                 return false;
             links_[count_] = link;
             keys_[count_++] = key;
@@ -150,13 +150,17 @@ Link* __fastcall FindBefore(List* list, const RenderItem* item) noexcept
     static AlphaIndex entities, underwater, drawLast;
     switch (reinterpret_cast<std::uintptr_t>(list))
     {
-    case kEntityList: return entities.Find(*list, *item);
-    case kUnderwaterList: return underwater.Find(*list, *item);
-    case kReallyDrawLastList: return drawLast.Find(*list, *item);
-    default: return nullptr;
+    case kEntityList:
+        return entities.Find(*list, *item);
+    case kUnderwaterList:
+        return underwater.Find(*list, *item);
+    case kReallyDrawLastList:
+        return drawLast.Find(*list, *item);
+    default:
+        return nullptr;
     }
 }
-}
+} // namespace
 
 namespace crowd
 {
@@ -181,4 +185,4 @@ __declspec(naked) void FindAlphaSlot()
         jmp dword ptr [kNativeSearch]
     }
 }
-}
+} // namespace crowd

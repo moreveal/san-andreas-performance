@@ -1,11 +1,23 @@
 cmake_minimum_required(VERSION 3.21)
-project(SanAndreasParallel LANGUAGES C CXX RC)
+project(SanAndreasPerformance VERSION 1.0 LANGUAGES C CXX RC)
 
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "X86")
     message(FATAL_ERROR "Build with the MSVC x86 toolchain (Win32).")
 endif()
 
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vendor/kthook/xbyak/CMakeLists.txt" OR
+   NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vendor/kthook/ktsignal/CMakeLists.txt")
+    message(FATAL_ERROR "Initialize kthook with git submodule update --init --recursive")
+endif()
+add_subdirectory(vendor/kthook EXCLUDE_FROM_ALL)
+target_include_directories(kthook SYSTEM INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/kthook/include")
+
+# MinHook and kthook bundle different versions of the x86 disassembler.
+target_compile_definitions(hde PRIVATE hde32_disasm=kthook_hde32_disasm hde32_table=kthook_hde32_table)
+set_source_files_properties(src/samp_objects.cpp src/world_assets.cpp
+    PROPERTIES COMPILE_DEFINITIONS hde32_disasm=kthook_hde32_disasm)
 
 include(FetchContent)
 FetchContent_Declare(audio_runtime
@@ -44,22 +56,37 @@ target_compile_definitions(AudioRuntimeCore PRIVATE UNICODE _UNICODE WIN32_LEAN_
 target_link_libraries(AudioRuntimeCore PRIVATE dsound dxguid winmm user32)
 
 configure_file(src/audio_defaults.rc.in audio_defaults.rc @ONLY)
-add_library(SanAndreasParallel MODULE
+add_library(SanAndreasPerformance MODULE
     src/alpha_order.cpp
-    src/plugin.cpp
     src/audio_runtime.cpp
     src/collision.cpp
     src/collision_bounds.cpp
+    src/contact_preparation.cpp
+    src/grass.cpp
     src/ped_scan.cpp
     src/performance_mode.cpp
+    src/plugin.cpp
+    src/prelight.cpp
+    src/presentation.cpp
+    src/samp_objects.cpp
+    src/samp_text.cpp
+    src/settings.cpp
     src/stencil_render.cpp
+    src/stencil_worker.cpp
+    src/world_assets.cpp
+    src/world_layer.cpp
+    src/world_packets.cpp
+    src/world_packets/device_route.cpp
+    src/world_scan.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/audio_defaults.rc"
 )
-set_target_properties(SanAndreasParallel PROPERTIES PREFIX "" SUFFIX ".asi")
-target_link_libraries(SanAndreasParallel PRIVATE AudioRuntimeCore)
-add_custom_command(TARGET SanAndreasParallel POST_BUILD
+# atomic_ref keeps duplicate scan-mark writes well defined during world resets.
+set_source_files_properties(src/world_scan.cpp PROPERTIES COMPILE_OPTIONS "/std:c++20")
+set_target_properties(SanAndreasPerformance PROPERTIES PREFIX "" SUFFIX ".asi")
+target_link_libraries(SanAndreasPerformance PRIVATE AudioRuntimeCore dxguid kthook)
+add_custom_command(TARGET SanAndreasPerformance POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.txt" "$<TARGET_FILE_DIR:SanAndreasParallel>"
+        "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.txt" "$<TARGET_FILE_DIR:SanAndreasPerformance>"
 )
 
 include(CTest)
@@ -69,7 +96,7 @@ if(BUILD_TESTING)
     add_test(NAME stencil_tests COMMAND stencil_tests)
 endif()
 
-foreach(target SanAndreasParallel stencil_tests)
+foreach(target SanAndreasPerformance stencil_tests)
     if(TARGET ${target})
         target_compile_features(${target} PRIVATE cxx_std_17)
         target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)

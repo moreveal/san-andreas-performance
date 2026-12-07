@@ -8,8 +8,11 @@
 
 namespace collision
 {
+volatile long placementTrigCompatible = 0;
+
 namespace
 {
+using performance::enabled;
 using Position = std::array<std::uint32_t, 3>;
 using SimplePlacement = std::array<std::uint32_t, 4>;
 
@@ -34,15 +37,90 @@ struct BoundEntry
 constexpr unsigned kEntries = 1024;
 thread_local std::array<BoundEntry, kEntries> bounds;
 
+struct TrigPair
+{
+    unsigned char cosine[10], sine[10];
+    std::uint32_t heading;
+    unsigned short control;
+};
+
+static_assert(offsetof(TrigPair, sine) == 10);
+thread_local std::array<TrigPair, 1024> trigonometry;
+const std::uintptr_t nativePlacement = 0x54ECE0;
+const std::uintptr_t applyPlacement = 0x54ECF6;
+
+const TrigPair* __fastcall FindTrig(std::uint32_t heading) noexcept
+{
+    const auto magnitude = heading & 0x7FFFFFFFu;
+    if (magnitude < 0x00800000u || magnitude >= 0x45800000u)
+        return nullptr;
+    unsigned short control = 0;
+    __asm { fnstcw control }
+    if ((control & 0x3F) != 0x3F) return nullptr;
+
+    const auto index = ((heading ^ (heading >> 18)) * 2654435761u) >> 22;
+    auto* pair = &trigonometry[index];
+    if (pair->heading != heading || pair->control != control)
+    {
+        // Save the native x87 results at their full precision. A float or
+        // double cache can change positions at the frustum or collision edge.
+        __asm {
+            mov eax, pair
+            fld dword ptr [heading]
+            fcos
+            fstp tbyte ptr [eax]
+            fld dword ptr [heading]
+            fsin
+            fstp tbyte ptr [eax+10]
+        }
+        pair->heading = heading;
+        pair->control = control;
+    }
+    return pair;
+}
+
 bool Finite(std::uint32_t bits) noexcept
 {
     return (bits & 0x7F800000u) != 0x7F800000u;
 }
+} // namespace
+
+__declspec(naked) void TransformPlacement()
+{
+    __asm {
+        cmp dword ptr [enabled], 0
+        je original
+        cmp dword ptr [placementTrigCompatible], 0
+        je original
+        mov eax, [esp+8]
+        mov ecx, [eax+0Ch]
+        test ecx, 7FFFFFFFh
+        jnz cached
+        fld1
+        fld dword ptr [eax+0Ch]
+        jmp apply
+
+    cached:
+        call FindTrig
+        test eax, eax
+        jz original
+        fld tbyte ptr [eax]
+        fld tbyte ptr [eax+10]
+        mov eax, [esp+8]
+
+    apply:
+        mov ecx, [esp+0Ch]
+        mov edx, [esp+4]
+        jmp dword ptr [applyPlacement]
+
+    original:
+        jmp dword ptr [nativePlacement]
+    }
 }
 
 void __fastcall ReuseBoundCentre(const void* entity, void*, void* world, const void* local) noexcept
 {
-    using Transform = void (__thiscall*)(const void*, void*, const void*);
+    using Transform = void(__thiscall*)(const void*, void*, const void*);
     const auto transform = reinterpret_cast<Transform>(0x5334F0);
     if (!performance::IsEnabled())
     {
@@ -52,7 +130,7 @@ void __fastcall ReuseBoundCentre(const void* entity, void*, void* world, const v
     const auto& place = *static_cast<const Placeable*>(entity);
 
     unsigned short control = 0;
-    __asm fnstcw control
+    __asm { fnstcw control }
     if (place.matrix || (control & 0x3F) != 0x3F)
     {
         transform(entity, world, local);
@@ -96,4 +174,4 @@ void __fastcall ReuseBoundCentre(const void* entity, void*, void* world, const v
     // and pair resolution are still read and applied by the stock routines.
     entry = {entity, placement, offset, result, control};
 }
-}
+} // namespace collision

@@ -1,6 +1,10 @@
 #include "ped_scan.h"
 #include "performance_mode.h"
 
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
 namespace
 {
 using performance::enabled;
@@ -15,7 +19,6 @@ const unsigned kFastMaxX = 0x5FFBCC;
 const unsigned kFastMaxY = 0x5FFC2B;
 
 const unsigned kBeginLinearSearch = 0x5FFD53;
-const unsigned kInsertCandidate = 0x5FFDFB;
 const unsigned kSkipCandidate = 0x5FFD74;
 const unsigned kNextCandidate = 0x5FFD76;
 const unsigned kReadScanCode = 0x5FFC3F;
@@ -23,12 +26,108 @@ const unsigned kCheckScanCode = 0x5FFCD9;
 const unsigned kCalculateDistance = 0x5FFD02;
 const float kDistanceMargin = 1.0f + 1.0f / 262144.0f;
 const float kMinimumSquaredDistance = 1.0e-30f;
+
+struct Entity;
+
+struct Reference
+{
+    Reference* next;
+    Entity** slot;
+};
+
+struct Entity
+{
+    std::byte beforeReferences[0x24];
+    Reference* references;
+    std::byte beforeType[0x36 - 0x28];
+    std::uint8_t type;
+};
+
+static_assert(offsetof(Entity, references) == 0x24 && offsetof(Entity, type) == 0x36);
+
+struct Scanner
+{
+    std::byte beforeSlots[0x0C];
+    std::array<Entity*, 17> slots;
+};
+
+static_assert(offsetof(Scanner, slots) == 0x0C && sizeof(Scanner) == 0x50);
+
+constexpr std::uintptr_t kReferencePool = 0xB9B9A8;
+constexpr unsigned kReferenceCount = 3000;
+constexpr unsigned kScannerCacheSize = 256;
+
+struct Link
+{
+    Entity* owner;
+    Reference** address;
+};
+
+struct ScanReferences
+{
+    const Scanner* scanner;
+    std::array<Reference*, 17> tokens;
+    Entity** exhaustedThrough;
+};
+
+thread_local std::array<Link, kReferenceCount> previousLinks{};
+thread_local std::array<ScanReferences, kScannerCacheSize> recentScans{};
+thread_local ScanReferences* activeScan{};
+
+unsigned PoolIndex(const void* pointer) noexcept
+{
+    const auto offset = reinterpret_cast<std::uintptr_t>(pointer) - kReferencePool;
+    if (offset % sizeof(Reference) != 0)
+        return kReferenceCount;
+    return offset / sizeof(Reference);
 }
+
+Reference*& FreeReferences() noexcept
+{
+    return *reinterpret_cast<Reference**>(0xBA1768);
+}
+
+void RemoveKnownReference(Entity** slot, Reference* known) noexcept
+{
+    auto* owner = *slot;
+    auto** link = &owner->references;
+    const auto index = PoolIndex(known);
+    if (index < kReferenceCount && known->slot == slot)
+    {
+        const auto& cached = previousLinks[index];
+        // Native removals or insertions from other systems can change this
+        // link. The stock pool is permanent, so it remains safe to inspect.
+        if (cached.owner == owner && (cached.address == link || PoolIndex(cached.address) < kReferenceCount) &&
+            *cached.address == known)
+            link = cached.address;
+    }
+
+    auto* reference = *link;
+    while (reference && reference->slot != slot)
+    {
+        link = &reference->next;
+        reference = reference->next;
+    }
+    if (!reference)
+        return;
+
+    auto* next = reference->next;
+    const auto nextIndex = PoolIndex(next);
+    if (nextIndex < kReferenceCount)
+        previousLinks[nextIndex] = {owner, link};
+    *link = next;
+    auto*& free = FreeReferences();
+    reference->next = free;
+    free = reference;
+    reference->slot = nullptr;
+}
+} // namespace
 
 namespace crowd
 {
 // The displaced instructions load a coordinate or range and reserve the
 // native floor() argument on the stack. The off route replays both.
+// clang-format off
 #define SECTOR_LIMIT(name, source, original, optimized) \
     __declspec(naked) void name()                        \
     {                                                    \
@@ -40,11 +139,12 @@ namespace crowd
         __asm sub esp, 8                                 \
         __asm jmp dword ptr [original]                   \
     }
+// clang-format on
 
 SECTOR_LIMIT(MinSectorX, esi, kNativeMinX, kFastMinX)
-SECTOR_LIMIT(MinSectorY, esi+4, kNativeMinY, kFastMinY)
-SECTOR_LIMIT(MaxSectorX, esp+10h, kNativeMaxX, kFastMaxX)
-SECTOR_LIMIT(MaxSectorY, esp+10h, kNativeMaxY, kFastMaxY)
+SECTOR_LIMIT(MinSectorY, esi + 4, kNativeMinY, kFastMinY)
+SECTOR_LIMIT(MaxSectorX, esp + 10h, kNativeMaxX, kFastMaxX)
+SECTOR_LIMIT(MaxSectorY, esp + 10h, kNativeMaxY, kFastMaxY)
 #undef SECTOR_LIMIT
 
 __declspec(naked) void InitializeDistanceScan()
@@ -53,9 +153,9 @@ __declspec(naked) void InitializeDistanceScan()
         xor ecx, ecx
         cmp dword ptr [enabled], 0
         je readScanCode
-        // The scanner has consumed its ped pointer. Its low byte now holds
-        // the player flag, and the next byte is unused for the rest of the scan.
-        // Leave unmasked floating-point environments on the stock path.
+            // The scanner has consumed its ped pointer. Its low byte now holds
+            // the player flag, and the next byte is unused for the rest of the scan.
+            // Leave unmasked floating-point environments on the stock path.
         sub esp, 4
         fnstcw word ptr [esp]
         movzx eax, word ptr [esp]
@@ -145,53 +245,221 @@ __declspec(naked) void ScanDenseSector()
 __declspec(naked) void FindNearestSlot()
 {
     __asm {
-        // The scanner holds the squared distance in st(0). Its occupied
-        // ranks use float storage, so each comparison must use x87 here.
-        cmp dword ptr [esp+14h], 16
-        jne notFull
+        // The scanner holds the unrounded distance in st(0) and stores
+        // each rank as a float. Keep the original loop for small lists.
         cmp byte ptr [esp+7Dh], 0
-        je notFull
+        je native
+        mov eax, [esp+14h]
+        cmp eax, 4
+        jb native
+        cmp eax, 16
+        jne roundedDistance
 
         fcom dword ptr [esp+70h]
         fnstsw ax
         test ah, 5
         jp reject
 
-        // The candidate improves at least one rank. Find the first strictly
-        // greater stored distance with the game's original tie behavior.
-        xor esi, esi
-        mov edx, 8
-        fcom dword ptr [esp+50h]
+            // Ranking uses the exact x87 distance against already rounded
+            // floats. A rounded tie goes before equal ranks only when the
+            // original distance is below that rounded value.
+    roundedDistance:
+        sub esp, 4
+        fst dword ptr [esp]
+        fcom dword ptr [esp]
         fnstsw ax
+        mov edx, [esp]
+        add esp, 4
         test ah, 5
-        cmovp esi, edx
+        jp compare
+        dec edx // Include equal rounded ranks in the comparison.
 
-        lea edx, [esi+4]
-        fcom dword ptr [esp+esi*4+40h]
-        fnstsw ax
-        test ah, 5
-        cmovp esi, edx
+    compare:
+        // The stored squared distances are nonnegative. Comparing their
+        // integer representations also preserves subnormal rank ordering.
+        movd xmm0, edx
+        pshufd xmm0, xmm0, 0
+        movdqu xmm1, [esp+34h]
+        movdqu xmm2, [esp+44h]
+        movdqu xmm3, [esp+54h]
+        movdqu xmm4, [esp+64h]
+        pcmpgtd xmm1, xmm0
+        pcmpgtd xmm2, xmm0
+        pcmpgtd xmm3, xmm0
+        pcmpgtd xmm4, xmm0
+        packssdw xmm1, xmm2
+        packssdw xmm3, xmm4
+        packsswb xmm1, xmm3
+        pmovmskb eax, xmm1
+        mov edx, [esp+14h]
+        cmp edx, 16
+        je findRank
+        bts eax, edx // The first vacant rank always accepts the candidate.
+    findRank:
+        bsf esi, eax
+        jz reject
 
-        lea edx, [esi+2]
-        fcom dword ptr [esp+esi*4+38h]
-        fnstsw ax
-        test ah, 5
-        cmovp esi, edx
+             // Existing ranks end at slot 15, or at the first vacant slot.
+        mov eax, 15
+        cmp edx, eax
+        cmovl eax, edx
+        lea ecx, [ebx+eax*4+0Ch]
+        lea edx, [esp+eax*4+34h]
+        sub eax, esi
+        cmp eax, 4
+        jb shiftTail
 
-        lea edx, [esi+1]
-        fcom dword ptr [esp+esi*4+34h]
-        fnstsw ax
-        test ah, 5
-        cmovp esi, edx
-        jmp dword ptr [kInsertCandidate]
+    shiftFour:
+        movdqu xmm0, [ecx-16]
+        movdqu xmm1, [edx-16]
+        movdqu [ecx-12], xmm0
+        movdqu [edx-12], xmm1
+        sub ecx, 16
+        sub edx, 16
+        sub eax, 4
+        cmp eax, 4
+        jae shiftFour
+
+    shiftTail:
+        test eax, eax
+        je insert
+    shiftOne:
+        push dword ptr [ecx-4]
+        pop dword ptr [ecx]
+        push dword ptr [edx-4]
+        pop dword ptr [edx]
+        sub ecx, 4
+        sub edx, 4
+        dec eax
+        jnz shiftOne
+
+    insert:
+        fstp dword ptr [esp+esi*4+34h]
+        mov [ebx+esi*4+0Ch], edi
+        cmp dword ptr [esp+14h], 16
+        je nextCandidate
+        inc dword ptr [esp+14h]
+    nextCandidate:
+        jmp dword ptr [kNextCandidate]
 
     reject:
         jmp dword ptr [kSkipCandidate]
 
-    notFull:
+    native:
         xor esi, esi
         lea ecx, [ebx+0Ch]
         jmp dword ptr [kBeginLinearSearch]
     }
 }
+
+void __fastcall ClearScannedReferences(void* object, void*) noexcept
+{
+    using Clear = void(__thiscall*)(void*);
+    auto* scanner = static_cast<Scanner*>(object);
+    if (!performance::IsEnabled())
+    {
+        activeScan = nullptr;
+        reinterpret_cast<Clear>(0x5FF9D0)(object);
+        return;
+    }
+
+    const auto scannerKey = reinterpret_cast<std::uintptr_t>(scanner) >> 2;
+    auto& cached = recentScans[(scannerKey ^ (scannerKey >> 8)) % kScannerCacheSize];
+    activeScan = &cached;
+    cached.exhaustedThrough = nullptr;
+    if (cached.scanner != scanner)
+    {
+        reinterpret_cast<Clear>(0x5FF9D0)(object);
+        cached = {};
+        cached.scanner = scanner;
+        return;
+    }
+
+    for (unsigned i = 0; i < scanner->slots.size(); ++i)
+    {
+        auto& slot = scanner->slots[i];
+        if (slot)
+        {
+            RemoveKnownReference(&slot, cached.tokens[i]);
+            slot = nullptr;
+        }
+        cached.tokens[i] = nullptr;
+    }
 }
+
+void* __fastcall RegisterWithScanner(Entity* ped, const Scanner* scanner, Entity** destination) noexcept
+{
+    using Register = void*(__thiscall*)(void*, void*);
+    const auto original = reinterpret_cast<Register>(0x571B70);
+    auto* scan = activeScan;
+    if (scan && scan->scanner != scanner)
+        scan = nullptr;
+    if (!performance::IsEnabled() || (ped->type & 7) != 3)
+    {
+        if (scan)
+            scan->exhaustedThrough = nullptr;
+        return original(ped, destination);
+    }
+
+    auto*& free = FreeReferences();
+    if (!free)
+    {
+        if (!scan)
+            return original(ped, destination);
+
+        // The ranked slots are already populated. After a full native prune
+        // finds nothing to free, the only remaining slot write is assigning
+        // the closest ped to an empty slot. That cannot invalidate a reference.
+        const bool finalSlot = destination == &scanner->slots.back();
+        if (scan->exhaustedThrough && destination > scan->exhaustedThrough)
+        {
+            scan->exhaustedThrough = finalSlot ? nullptr : destination;
+            for (auto* entry = ped->references; entry; entry = entry->next)
+                if (entry->slot == destination)
+                    return entry;
+            return nullptr;
+        }
+        auto* result = original(ped, destination);
+        scan->exhaustedThrough =
+            !result && !finalSlot && !scanner->slots.back() && NativePruneStillMatches() ? destination : nullptr;
+        return result;
+    }
+
+    // The scanner clears its references before ranking and visits each output
+    // slot once. The native insertion's search for an existing slot cannot
+    // find one here. Keep its free-list and per-entity list order.
+    auto* reference = free;
+    free = reference->next;
+    auto* oldHead = ped->references;
+    reference->next = oldHead;
+    reference->slot = destination;
+    ped->references = reference;
+
+    if (scan)
+    {
+        scan->exhaustedThrough = nullptr;
+        const auto oldIndex = PoolIndex(oldHead);
+        if (oldIndex < kReferenceCount)
+            previousLinks[oldIndex] = {ped, &reference->next};
+        const auto index = PoolIndex(reference);
+        if (index < kReferenceCount)
+        {
+            previousLinks[index] = {ped, &ped->references};
+            const auto slot = (reinterpret_cast<std::uintptr_t>(destination) -
+                               reinterpret_cast<std::uintptr_t>(scanner->slots.data())) /
+                              sizeof(Entity*);
+            if (slot < scan->tokens.size())
+                scan->tokens[slot] = reference;
+        }
+    }
+    return reference;
+}
+
+__declspec(naked) void RegisterScannedPed()
+{
+    __asm {
+        mov edx, ebx
+        jmp RegisterWithScanner
+    }
+}
+} // namespace crowd

@@ -46,7 +46,7 @@ DWORD WINAPI StartAudioWorker(void* module)
     }
     return result;
 }
-}
+} // namespace
 
 void SetAudioPerformanceMode(bool active) noexcept
 {
@@ -70,7 +70,7 @@ void StartAudioRuntime(HMODULE module) noexcept
     // The sound hooks and the playback thread can both outlive the loader's reference.
     HMODULE pinned = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-                           reinterpret_cast<LPCWSTR>(module), &pinned))
+                            reinterpret_cast<LPCWSTR>(module), &pinned))
         return;
 
     // Bootstrap waits until the Windows loader releases its lock before running.

@@ -1,0 +1,181 @@
+#pragma once
+
+#include "buffer_mirror.h"
+#include <d3d9.h>
+#include <limits>
+
+namespace world_buffer
+{
+struct Stream
+{
+    const void* buffer = nullptr;
+    unsigned offset = 0;
+    unsigned stride = 0;
+};
+
+struct Layout
+{
+    enum : unsigned
+    {
+        Position,
+        Color,
+        UV,
+        Count
+    };
+    struct Element
+    {
+        unsigned stream, offset, bytes;
+    };
+    std::array<Element, Count> attributes{};
+
+    bool Read(const D3DVERTEXELEMENT9* elements, unsigned count) noexcept
+    {
+        *this = {};
+        if (!elements || count != Count + 1 || elements[count - 1].Stream != 0xff ||
+            elements[count - 1].Type != D3DDECLTYPE_UNUSED)
+            return false;
+        for (unsigned i = 0; i < Count; ++i)
+        {
+            const auto& element = elements[i];
+            if (element.Stream >= 2 || element.Method != D3DDECLMETHOD_DEFAULT || element.UsageIndex)
+                return false;
+
+            unsigned field = Count, bytes = 0;
+            if (element.Type == D3DDECLTYPE_FLOAT3 && element.Usage == D3DDECLUSAGE_POSITION)
+            {
+                field = Position;
+                bytes = 3 * sizeof(float);
+            }
+            else if (element.Type == D3DDECLTYPE_D3DCOLOR && element.Usage == D3DDECLUSAGE_COLOR)
+            {
+                field = Color;
+                bytes = sizeof(DWORD);
+            }
+            else if (element.Type == D3DDECLTYPE_FLOAT2 && element.Usage == D3DDECLUSAGE_TEXCOORD)
+            {
+                field = UV;
+                bytes = 2 * sizeof(float);
+            }
+            if (field == Count || attributes[field].bytes)
+                return false;
+            attributes[field] = {element.Stream, element.Offset, bytes};
+        }
+        return true;
+    }
+};
+
+struct Draw
+{
+    int base;
+    unsigned minimum, vertices, indexStart, triangles;
+};
+
+struct Vertex
+{
+    float x, y, z;
+    DWORD color;
+    float u, v;
+};
+static_assert(sizeof(Vertex) == 24);
+
+class Mesh
+{
+  public:
+    bool Capture(Mirror& mirror, const std::array<Stream, 2>& streams, const Layout& layout, const void* indices,
+                 D3DFORMAT indexFormat, const Draw& draw) noexcept
+    {
+        *this = {};
+        const auto base = static_cast<std::int64_t>(draw.base) + draw.minimum;
+        if (base < 0 || !draw.vertices || draw.vertices > 65536 || !draw.triangles || draw.triangles > 524288 ||
+            !indices)
+            return false;
+
+        unsigned indexBytes = 0;
+        if (indexFormat == D3DFMT_INDEX16)
+            indexBytes = sizeof(std::uint16_t);
+        else if (indexFormat == D3DFMT_INDEX32)
+            indexBytes = sizeof(std::uint32_t);
+        else
+            return false;
+
+        const auto start = static_cast<std::uint64_t>(draw.indexStart) * indexBytes;
+        if (start > (std::numeric_limits<unsigned>::max)())
+            return false;
+        indices_ = mirror.Capture(indices, static_cast<unsigned>(start), draw.triangles * 3 * indexBytes);
+        if (!indices_)
+            return false;
+
+        std::array<unsigned, 2> ends{};
+        for (const auto& element : layout.attributes)
+        {
+            if (element.stream >= streams.size() || !element.bytes || !streams[element.stream].buffer ||
+                element.offset + element.bytes > streams[element.stream].stride)
+                return false;
+            auto& end = ends[element.stream];
+            end = (std::max)(end, element.offset + element.bytes);
+        }
+
+        for (unsigned i = 0; i < streams.size(); ++i)
+        {
+            if (!ends[i])
+                continue;
+            const auto& stream = streams[i];
+            const auto offset = static_cast<std::uint64_t>(base) * stream.stride + stream.offset;
+            const auto size = static_cast<std::uint64_t>(draw.vertices - 1) * stream.stride + ends[i];
+            if (offset > (std::numeric_limits<unsigned>::max)() || size > (std::numeric_limits<unsigned>::max)())
+                return false;
+            vertices_[i] = mirror.Capture(stream.buffer, static_cast<unsigned>(offset), static_cast<unsigned>(size));
+            if (!vertices_[i])
+                return false;
+            strides_[i] = stream.stride;
+        }
+        draw_ = draw;
+        layout_ = layout;
+        indexBytes_ = indexBytes;
+        return true;
+    }
+
+    std::array<Mirror::Stamp, 3> Dependencies() const noexcept
+    {
+        return {indices_.Identity(), vertices_[0].Identity(), vertices_[1].Identity()};
+    }
+
+    bool Decode(std::vector<Vertex>& vertices, std::vector<std::uint16_t>& indices) const
+    {
+        if (!indexBytes_)
+            return false;
+        indices.resize(draw_.triangles * 3);
+        for (unsigned i = 0; i < indices.size(); ++i)
+        {
+            std::uint32_t index = 0;
+            if (!indices_.Copy(i * indexBytes_, &index, indexBytes_) || index < draw_.minimum ||
+                index - draw_.minimum >= draw_.vertices)
+                return false;
+            indices[i] = static_cast<std::uint16_t>(index - draw_.minimum);
+        }
+        vertices.resize(draw_.vertices);
+        for (unsigned i = 0; i < draw_.vertices; ++i)
+        {
+            auto& vertex = vertices[i];
+            if (!ReadVertex(Layout::Position, i, &vertex.x) || !ReadVertex(Layout::Color, i, &vertex.color) ||
+                !ReadVertex(Layout::UV, i, &vertex.u))
+                return false;
+        }
+        return true;
+    }
+
+  private:
+    bool ReadVertex(unsigned field, unsigned index, void* output) const noexcept
+    {
+        const auto& attr = layout_.attributes[field];
+        return vertices_[attr.stream].Copy(index * strides_[attr.stream] + attr.offset, output, attr.bytes);
+    }
+
+    std::array<Mirror::Slice, 2> vertices_;
+    Mirror::Slice indices_;
+    std::array<unsigned, 2> strides_{};
+    Draw draw_{};
+    Layout layout_{};
+    unsigned indexBytes_ = 0;
+};
+} // namespace world_buffer

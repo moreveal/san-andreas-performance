@@ -33,9 +33,8 @@ static_assert(sizeof(ImmediateVertex) == 36 && offsetof(ImmediateVertex, color) 
 // The native scratch buffer holds 2048 vertices. Fill complete triangles.
 inline constexpr unsigned kSubmitVertices = 2046;
 
-template<class Submit>
-void SubmitVolumes(const ShadowObject* volume, ImmediateVertex* scratch,
-                   std::uint32_t color, Submit submit)
+template <class Submit>
+void SubmitVolumes(const ShadowObject* volume, ImmediateVertex* scratch, std::uint32_t color, Submit submit)
 {
     unsigned used = 0;
     for (; volume; volume = volume->next)
@@ -67,4 +66,4 @@ void SubmitVolumes(const ShadowObject* volume, ImmediateVertex* scratch,
 }
 
 void RenderVolumesHook();
-}
+} // namespace stencil

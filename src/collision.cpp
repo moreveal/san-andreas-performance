@@ -78,11 +78,11 @@ struct Model
 
 static_assert(sizeof(Vertex) == 6 && sizeof(Triangle) == 8 && sizeof(Plane) == 10);
 static_assert(sizeof(Sphere) == 16 && sizeof(FaceGroup) == 28);
-static_assert(offsetof(Model, flags) == 7 && offsetof(Model, vertices) == 0x14 &&
-              offsetof(Model, faces) == 0x18 && offsetof(Model, planes) == 0x1C);
+static_assert(offsetof(Model, flags) == 7 && offsetof(Model, vertices) == 0x14 && offsetof(Model, faces) == 0x18 &&
+              offsetof(Model, planes) == 0x1C);
 
-using SphereTriangle = bool (__cdecl*)(const Sphere*, const Vertex*, const Triangle*, const Plane*);
-using SphereBox = bool (__cdecl*)(const Sphere*, const Bounds*);
+using SphereTriangle = bool(__cdecl*)(const Sphere*, const Vertex*, const Triangle*, const Plane*);
+using SphereBox = bool(__cdecl*)(const Sphere*, const Bounds*);
 
 struct Scan
 {
@@ -126,8 +126,7 @@ bool NativeBytes(std::uintptr_t address, const char* code, std::size_t length) n
 
 bool UsesOriginalPlaneScales() noexcept
 {
-    return NativeBytes(0x858BFC, "\x00\x00\x80\x39", 4) &&
-           NativeBytes(0x858B88, "\x00\x00\x00\x3C", 4);
+    return NativeBytes(0x858BFC, "\x00\x00\x80\x39", 4) && NativeBytes(0x858B88, "\x00\x00\x00\x3C", 4);
 }
 
 float PaddedRadius(const Sphere& sphere) noexcept
@@ -147,9 +146,9 @@ __m128 UnpackPlane(const Plane& plane) noexcept
     return _mm_cvtepi32_ps(_mm_srai_epi32(_mm_unpacklo_epi16(packed, packed), 16));
 }
 
-template<typename Index, typename Accept>
-void ForPlaneCandidates(const Sphere& sphere, const Plane* planes, unsigned count,
-                        float paddedRadius, Index indexAt, Accept accept) noexcept
+template <typename Index, typename Accept>
+void ForPlaneCandidates(const Sphere& sphere, const Plane* planes, unsigned count, float paddedRadius, Index indexAt,
+                        Accept accept) noexcept
 {
     unsigned i = 0;
     const auto x = _mm_set1_ps(sphere.center[0] * (1.f / 4096));
@@ -165,7 +164,7 @@ void ForPlaneCandidates(const Sphere& sphere, const Plane* planes, unsigned coun
         auto nx = UnpackPlane(planes[indices[0]]);
         auto ny = UnpackPlane(planes[indices[1]]);
         auto nz = UnpackPlane(planes[indices[2]]);
-        auto d  = UnpackPlane(planes[indices[3]]);
+        auto d = UnpackPlane(planes[indices[3]]);
         _MM_TRANSPOSE4_PS(nx, ny, nz, d);
         const auto dot = _mm_add_ps(_mm_add_ps(_mm_mul_ps(nx, x), _mm_mul_ps(nz, z)), _mm_mul_ps(ny, y));
         const auto normalDistance = _mm_andnot_ps(sign, _mm_sub_ps(dot, _mm_mul_ps(d, distance)));
@@ -182,18 +181,19 @@ void ForPlaneCandidates(const Sphere& sphere, const Plane* planes, unsigned coun
         accept(i, indexAt(i));
 }
 
-template<bool Indexed>
+template <bool Indexed>
 void FilterPlanes(Scan& scan) noexcept
 {
     unsigned kept = 0;
-    ForPlaneCandidates(scan.sphere, scan.planes, scan.count, scan.paddedRadius,
+    ForPlaneCandidates(
+        scan.sphere, scan.planes, scan.count, scan.paddedRadius,
         [&](unsigned i) { return Indexed ? scan.indices[i] : i; },
         [&](unsigned, unsigned index) { scan.indices[kept++] = static_cast<std::uint16_t>(index); });
     scan.count = kept;
     scan.indexed = true;
 }
 
-template<bool Indexed>
+template <bool Indexed>
 void TestRange(Scan& scan, unsigned first, unsigned end) noexcept
 {
     const auto test = reinterpret_cast<SphereTriangle>(0x4165B0);
@@ -232,12 +232,12 @@ void Run(Work& work) noexcept
 void CALLBACK WorkCallback(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) noexcept
 {
     unsigned short saved;
-    __asm fnstcw saved
+    __asm { fnstcw saved }
     auto& work = *static_cast<Pool*>(context)->current.load(std::memory_order_acquire);
     const auto control = work.x87;
     const auto savedMxcsr = _mm_getcsr();
     _mm_setcsr(work.mxcsr);
-    __asm fldcw control
+    __asm { fldcw control }
     Run(work);
     _mm_setcsr(savedMxcsr);
     __asm
@@ -330,14 +330,13 @@ bool SelectGroups(const Model& model, Scan& scan) noexcept
     return true;
 }
 
-__declspec(noinline) int ScanModel(const Model& model, const Sphere& sphere,
-                                   unsigned* output, bool grouped) noexcept
+__declspec(noinline) int ScanModel(const Model& model, const Sphere& sphere, unsigned* output, bool grouped) noexcept
 {
     unsigned short control;
-    __asm fnstcw control
+    __asm { fnstcw control }
     const auto mxcsr = _mm_getcsr();
-    if ((control & 0x3F) != 0x3F || (mxcsr & 0x1F80) != 0x1F80 ||
-        !model.faces || !model.planes || !model.vertices || model.triangles > kMaximumFaces)
+    if ((control & 0x3F) != 0x3F || (mxcsr & 0x1F80) != 0x1F80 || !model.faces || !model.planes || !model.vertices ||
+        model.triangles > kMaximumFaces)
         return -1;
 
     // Some loaders install their other ASIs after this one. Recheck the
@@ -446,28 +445,25 @@ void FilterContactPlanes(void* data, unsigned first, unsigned end) noexcept
         result.count = 0;
         result.candidates.fill(0);
         const auto radius = PaddedRadius(sphere->geometry);
-        ForPlaneCandidates(sphere->geometry, work.model.planes, work.faces, radius,
-            [&](unsigned face) { return triangleIds[face]; },
-            [&](unsigned face, unsigned)
-            {
+        ForPlaneCandidates(
+            sphere->geometry, work.model.planes, work.faces, radius, [&](unsigned face) { return triangleIds[face]; },
+            [&](unsigned face, unsigned) {
                 result.candidates[face / 32] |= 1u << (face % 32);
                 ++result.count;
             });
     }
 }
 
-template<typename T>
+template <typename T>
 T& Local(std::byte* frame, unsigned offset) noexcept
 {
     return *reinterpret_cast<T*>(frame + offset);
 }
 
-bool CollectContactMasks(const Model& model, unsigned sphereCount, unsigned faceCount,
-                         ContactMask* results) noexcept
+bool CollectContactMasks(const Model& model, unsigned sphereCount, unsigned faceCount, ContactMask* results) noexcept
 {
-    if (sphereCount < 8 || sphereCount > 128 || faceCount > kGameHitLimit ||
-        sphereCount * faceCount < 768 || !model.planes || !UsesOriginalPlaneScales() ||
-        !NativeBytes(0x416BA0, "\x81\xEC\x38\x01\x00\x00", 6) ||
+    if (sphereCount < 8 || sphereCount > 128 || faceCount > kGameHitLimit || sphereCount * faceCount < 768 ||
+        !model.planes || !UsesOriginalPlaneScales() || !NativeBytes(0x416BA0, "\x81\xEC\x38\x01\x00\x00", 6) ||
         !NativeBytes(0x416C38, "\xD8\x5E\x0C\xDF\xE0\xF6\xC4\x41", 8))
         return false;
 
@@ -481,7 +477,7 @@ bool CollectContactMasks(const Model& model, unsigned sphereCount, unsigned face
             return false;
 
     unsigned short control;
-    __asm fnstcw control
+    __asm { fnstcw control }
     const auto mxcsr = _mm_getcsr();
     if ((control & 0x3F) != 0x3F || (mxcsr & 0x1F80) != 0x1F80)
         return false;
@@ -651,7 +647,9 @@ std::shared_ptr<RayBuild> QueueRayIndex(const Plane* planes, unsigned count) noe
                 return build;
             }
         }
-        catch (const std::bad_alloc&) {}
+        catch (const std::bad_alloc&)
+        {
+        }
     }
     rayBuilds.fetch_sub(1, std::memory_order_relaxed);
     return {};
@@ -717,8 +715,7 @@ const RayIndex* FindRayIndex(const Model& model) noexcept
     {
         // The game's plane pool can recycle an address. Validate the current
         // contents even when the CColData and its plane pointer are reused.
-        if (index.source.size() == count &&
-            std::memcmp(index.source.data(), model.planes, count * sizeof(Plane)) == 0)
+        if (index.source.size() == count && std::memcmp(index.source.data(), model.planes, count * sizeof(Plane)) == 0)
             return &index;
         index = {};
         entry->observations = 0;
@@ -762,9 +759,8 @@ const std::uint16_t* __cdecl PrepareRayFaces(const Model* model, const Line* lin
         !NativeBytes(0x4140F0, "\x83\xEC\x44\x8B\x4C\x24\x54", 7))
         return nullptr;
     unsigned short control;
-    __asm fnstcw control
-    if ((control & 0x3F) != 0x3F || (_mm_getcsr() & 0x1F80) != 0x1F80)
-        return nullptr;
+    __asm { fnstcw control }
+    if ((control & 0x3F) != 0x3F || (_mm_getcsr() & 0x1F80) != 0x1F80) return nullptr;
     __m128 start[3], end[3];
     for (unsigned axis = 0; axis < 3; ++axis)
     {
@@ -827,7 +823,7 @@ const std::uintptr_t rayDone = 0x417B7A;
 const std::uintptr_t rayTriangle = 0x4140F0;
 const std::uintptr_t raySeeThrough = 0x55E6B0;
 const std::uintptr_t rayShootThrough = 0x55E6D0;
-}
+} // namespace
 
 __declspec(naked) void ScanForward()
 {
@@ -917,7 +913,7 @@ __declspec(naked) void RefineReverseContacts()
         cmp ecx, 768
         pop ecx
         jl original
-        // Leave the original collision routine's stack workspace intact.
+         // Leave the original collision routine's stack workspace intact.
         sub esp, 0x300
         pushad
         mov eax, [esp+0xC]
@@ -961,10 +957,10 @@ __declspec(naked) void StartRayScan()
         cmp edi, kEndOfRayFaces
         je done
         add edx, 2
-        // This slot is reused for the output vector after the native loop.
+      // This slot is reused for the output vector after the native loop.
         mov [esp+0x20], edx
-        // Mirror the guarded loop body on this stack. Only the source of the
-        // next face changes, so the original loop is untouched for fallbacks.
+          // Mirror the guarded loop body on this stack. Only the source of the
+          // next face changes, so the original loop is untouched for fallbacks.
         cmp byte ptr [esp+0x60], 0
         je checkShoot
         mov edx, [esi+0x18]
@@ -1016,4 +1012,4 @@ __declspec(naked) void StartRayScan()
         jmp dword ptr [rayDone]
     }
 }
-}
+} // namespace collision

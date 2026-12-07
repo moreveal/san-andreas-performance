@@ -1,0 +1,1133 @@
+#include "world_packets.h"
+#include "settings.h"
+#include "world_packets/buffer_capture.h"
+#include "world_packets/device_route.h"
+#include "world_packets/geometry_decode.h"
+#include "world_packets/texture_bank_shader.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <condition_variable>
+#include <deque>
+#include <exception>
+#include <memory>
+#include <mutex>
+#include <new>
+#include <optional>
+#include <thread>
+#include <tuple>
+#include <vector>
+
+namespace world_packets
+{
+namespace
+{
+namespace assets = world_layer::assets;
+using assets::Pass;
+
+enum Slot : unsigned
+{
+    Transform = 44,
+    ReadTransform = 45,
+    Viewport = 47,
+    ReadViewport = 48,
+    Material = 49,
+    ReadMaterial = 50,
+    Light = 51,
+    ReadLight = 52,
+    EnableLight = 53,
+    ReadLightEnable = 54,
+    SetPlane = 55,
+    ReadPlane = 56,
+    State = 57,
+    ReadState = 58,
+    ReadTexture = 64,
+    Texture = 65,
+    ReadTextureStage = 66,
+    TextureStage = 67,
+    ReadSampler = 68,
+    Sampler = 69,
+    Palette = 72,
+    Scissor = 74,
+    ReadScissor = 75,
+    Draw = 81,
+    Indexed = 82,
+    DrawUp = 83,
+    IndexedUp = 84,
+    Declaration = 87,
+    ReadDeclaration = 88,
+    Fvf = 89,
+    ReadFvf = 90,
+    VertexShader = 92,
+    ReadVertexShader = 93,
+    Stream = 100,
+    ReadStream = 101,
+    Frequency = 102,
+    ReadFrequency = 103,
+    IndexBuffer = 104,
+    ReadIndices = 105,
+    PixelShader = 107,
+    ReadPixelShader = 108
+};
+
+std::array<void*, device_route::kDeviceMethods> original{};
+
+template <unsigned Index, class... Args>
+HRESULT Invoke(IDirect3DDevice9* device, Args... args) noexcept
+{
+    using Call = HRESULT(WINAPI*)(IDirect3DDevice9*, Args...);
+    return reinterpret_cast<Call>(original[Index])(device, args...);
+}
+
+#include "world_packets/draw_order.inl"
+
+struct alignas(16) Command
+{
+    using Execute = HRESULT (*)(IDirect3DDevice9*, const void*) noexcept;
+    Execute run = nullptr;
+    unsigned slot = 0, bytes = 0, source = invalidIndex;
+    alignas(16) std::byte data[112];
+};
+
+#include "world_packets/draw_sources.inl"
+#include "world_packets/matrix_palette.inl"
+
+constexpr std::array observedRender{D3DRS_ALPHABLENDENABLE, D3DRS_ZENABLE,
+                                    D3DRS_ZWRITEENABLE,     D3DRS_ZFUNC,
+                                    D3DRS_STENCILENABLE,    D3DRS_LIGHTING,
+                                    D3DRS_FOGENABLE,        D3DRS_FOGTABLEMODE,
+                                    D3DRS_FOGVERTEXMODE,    D3DRS_FOGSTART,
+                                    D3DRS_FOGEND,           D3DRS_FOGDENSITY,
+                                    D3DRS_FOGCOLOR,         D3DRS_RANGEFOGENABLE,
+                                    D3DRS_SHADEMODE,        D3DRS_COLORWRITEENABLE,
+                                    D3DRS_VERTEXBLEND,      D3DRS_INDEXEDVERTEXBLENDENABLE};
+constexpr std::array alphaRender{D3DRS_SRCBLEND, D3DRS_DESTBLEND, D3DRS_BLENDOP, D3DRS_SEPARATEALPHABLENDENABLE};
+constexpr std::array observedStage{
+    D3DTSS_COLOROP,   D3DTSS_COLORARG1, D3DTSS_COLORARG2,     D3DTSS_ALPHAOP,
+    D3DTSS_ALPHAARG1, D3DTSS_ALPHAARG2, D3DTSS_TEXCOORDINDEX, D3DTSS_TEXTURETRANSFORMFLAGS};
+
+struct StateKey
+{
+    DrawState material{};
+    D3DMATRIX world{}, projection{};
+    std::array<DWORD, 256> render{};
+    std::array<DWORD, observedStage.size()> textureStage{};
+    GeometryBindings bindings;
+
+    bool operator==(const StateKey& rhs) const noexcept
+    {
+        return material.texture == rhs.material.texture && material.sampler == rhs.material.sampler &&
+               material.render == rhs.material.render && render == rhs.render && textureStage == rhs.textureStage &&
+               bindings == rhs.bindings && !std::memcmp(&world, &rhs.world, sizeof(world)) &&
+               !std::memcmp(&projection, &rhs.projection, sizeof(projection));
+    }
+
+    bool Read(IDirect3DDevice9* device, Pass pass) noexcept
+    {
+        IDirect3DVertexShader9* vertex = nullptr;
+        IDirect3DPixelShader9* pixel = nullptr;
+        DWORD nextStage = 0;
+        bool valid = SUCCEEDED(device->GetVertexShader(&vertex)) && SUCCEEDED(device->GetPixelShader(&pixel)) &&
+                     SUCCEEDED(device->GetTextureStageState(1, D3DTSS_COLOROP, &nextStage)) && !vertex && !pixel &&
+                     nextStage == D3DTOP_DISABLE;
+        if (vertex)
+            vertex->Release();
+        if (pixel)
+            pixel->Release();
+        if (!valid)
+            return false;
+        IDirect3DBaseTexture9* texture = nullptr;
+        valid = SUCCEEDED(device->GetTransform(D3DTS_WORLD, &world)) &&
+                SUCCEEDED(device->GetTransform(D3DTS_PROJECTION, &projection)) &&
+                SUCCEEDED(device->GetTexture(0, &texture)) && bindings.Read(device);
+        material.texture = texture;
+        if (texture)
+            texture->Release();
+        if (!valid)
+            return false;
+        for (unsigned i = 1; i < samplerCount; ++i)
+            valid &= SUCCEEDED(device->GetSamplerState(0, static_cast<D3DSAMPLERSTATETYPE>(i), &material.sampler[i]));
+        for (unsigned i = 0; i < softRenderCount; ++i)
+            valid &= SUCCEEDED(device->GetRenderState(softRender[i], &material.render[i]));
+        for (auto state : observedRender)
+            valid &= SUCCEEDED(device->GetRenderState(state, &render[state]));
+        if (pass == Pass::Alpha)
+            for (auto state : alphaRender)
+                valid &= SUCCEEDED(device->GetRenderState(state, &render[state]));
+        for (unsigned i = 0; i < observedStage.size(); ++i)
+            valid &= SUCCEEDED(device->GetTextureStageState(0, observedStage[i], &textureStage[i]));
+        return valid;
+    }
+};
+
+bool SameEntities(const std::vector<const void*>& saved, const void* const* entities, unsigned count) noexcept
+{
+    return saved.size() == count && !std::memcmp(saved.data(), entities, count * sizeof(*entities));
+}
+
+template <unsigned Index, class... Args>
+HRESULT Append(std::vector<Command>& output, Args... args)
+{
+    using Payload = std::tuple<Args...>;
+    auto& command = output.emplace_back();
+    command.slot = Index;
+    command.bytes = sizeof(Payload);
+    new (command.data) Payload(args...);
+    command.run = [](IDirect3DDevice9* device, const void* data) noexcept {
+        return std::apply([&](Args... values) { return Invoke<Index>(device, values...); },
+                          *static_cast<const Payload*>(data));
+    };
+    return D3D_OK;
+}
+
+struct Job
+{
+    enum class Status
+    {
+        Preparing,
+        Obsolete,
+        Prepared,
+        Unsupported
+    };
+    std::atomic<Status> status{Status::Preparing};
+    StateKey initial;
+    Pass pass = Pass::Visible;
+    std::vector<Command> commands;
+    MirroredSources geometry;
+    MatrixPalette palette;
+};
+
+bool KnownDrawState(const Job& job) noexcept
+{
+    auto render = job.initial.render;
+    auto stages = job.initial.textureStage;
+    auto* image = job.initial.material.texture;
+    for (const auto& command : job.commands)
+    {
+        if (command.slot == State)
+        {
+            const auto& state = *reinterpret_cast<const SetRender*>(command.data);
+            const auto index = static_cast<unsigned>(std::get<0>(state));
+            if (index < render.size())
+                render[index] = std::get<1>(state);
+        }
+        else if (command.slot == Texture)
+        {
+            const auto& binding = *reinterpret_cast<const TextureCommand*>(command.data);
+            if (std::get<0>(binding.input))
+                return false;
+            image = std::get<1>(binding.input);
+        }
+        else if (command.slot == TextureStage)
+        {
+            using Change = std::tuple<DWORD, D3DTEXTURESTAGESTATETYPE, DWORD>;
+            const auto& [stage, kind, value] = *reinterpret_cast<const Change*>(command.data);
+            if (stage)
+            {
+                if (stage == 1 && kind == D3DTSS_COLOROP && value != D3DTOP_DISABLE)
+                    return false;
+                continue;
+            }
+            const auto found = std::find(observedStage.begin(), observedStage.end(), kind);
+            if (found != observedStage.end())
+                stages[found - observedStage.begin()] = value;
+            else
+                return false;
+        }
+        else if (command.slot == Indexed)
+        {
+            const bool transparency = job.pass == Pass::Alpha;
+            if ((!transparency && (render[D3DRS_ALPHABLENDENABLE] || !render[D3DRS_ZWRITEENABLE])) ||
+                render[D3DRS_STENCILENABLE] || render[D3DRS_ZENABLE] != D3DZB_TRUE ||
+                render[D3DRS_ZFUNC] != D3DCMP_LESSEQUAL || render[D3DRS_COLORWRITEENABLE] != 15 ||
+                render[D3DRS_VERTEXBLEND] || render[D3DRS_INDEXEDVERTEXBLENDENABLE] || stages[6] || stages[7])
+                return false;
+            const auto diffuse = [](DWORD argument) { return argument == D3DTA_CURRENT || argument == D3DTA_DIFFUSE; };
+            const auto sourceBlend = render[D3DRS_SRCBLEND];
+            const auto destBlend = render[D3DRS_DESTBLEND];
+            const bool sourceAlpha =
+                sourceBlend == D3DBLEND_SRCALPHA && (destBlend == D3DBLEND_INVSRCALPHA || destBlend == D3DBLEND_ONE);
+            const bool additive = sourceBlend == D3DBLEND_ONE && destBlend == D3DBLEND_ONE;
+            if (transparency && render[D3DRS_ALPHABLENDENABLE] &&
+                ((!sourceAlpha && !additive) || render[D3DRS_BLENDOP] != D3DBLENDOP_ADD ||
+                 render[D3DRS_SEPARATEALPHABLENDENABLE]))
+                return false;
+            if (transparency && image &&
+                (stages[3] != D3DTOP_MODULATE || !((stages[4] == D3DTA_TEXTURE && diffuse(stages[5])) ||
+                                                   (stages[5] == D3DTA_TEXTURE && diffuse(stages[4])))))
+                return false;
+            if (image && (stages[0] != D3DTOP_MODULATE || !((stages[1] == D3DTA_TEXTURE && diffuse(stages[2])) ||
+                                                            (stages[2] == D3DTA_TEXTURE && diffuse(stages[1])))))
+                return false;
+        }
+    }
+    return true;
+}
+
+bool BuildPacket(Job& job)
+{
+    if (!KnownDrawState(job))
+        return false;
+    std::vector<MeshSource> meshes;
+    std::vector<MeshBounds> bounds;
+    meshes.reserve(job.geometry.meshes.size());
+    bounds.reserve(job.geometry.meshes.size());
+    unsigned vertices = 0, indices = 0;
+    for (auto& source : job.geometry.meshes)
+    {
+        std::vector<world_buffer::Vertex> decoded;
+        auto& mesh = meshes.emplace_back();
+        if (!source.Decode(decoded, mesh.indices))
+            return false;
+        vertices += static_cast<unsigned>(decoded.size());
+        indices += static_cast<unsigned>(mesh.indices.size());
+        if (vertices > 100000 || indices > 300000)
+            return false;
+        mesh.vertices.reserve(decoded.size());
+        std::array<float, 3> low{INFINITY, INFINITY, INFINITY}, high{-INFINITY, -INFINITY, -INFINITY};
+        for (const auto& v : decoded)
+        {
+            if (job.pass != Pass::Alpha && (v.color >> 24) != 255)
+                return false;
+            mesh.vertices.push_back({v.x, v.y, v.z, v.color, v.u, v.v});
+            const float xyz[]{v.x, v.y, v.z};
+            for (unsigned axis = 0; axis < 3; ++axis)
+            {
+                if (!std::isfinite(xyz[axis]))
+                    return false;
+                low[axis] = (std::min)(low[axis], xyz[axis]);
+                high[axis] = (std::max)(high[axis], xyz[axis]);
+            }
+        }
+        auto& box = bounds.emplace_back();
+        for (unsigned i = 0; i < 8; ++i)
+            box.corners[i] = {i & 1 ? high[0] : low[0], i & 2 ? high[1] : low[1], i & 4 ? high[2] : low[2]};
+    }
+    job.geometry.meshes.clear();
+
+    DrawReordering order;
+    order.geometry = &bounds;
+    order.preserveOrder = job.pass == Pass::Alpha;
+    order.source = order.applied = job.initial.material;
+    order.matrices.push_back(job.initial.world);
+    order.projection = job.initial.projection;
+    order.renderState = job.initial.render;
+    if (!order.CompatibleProjection())
+        return false;
+    std::vector<Command> sorted;
+    sorted.reserve(job.commands.size());
+    order.Replay(
+        job.commands, 0, static_cast<unsigned>(job.commands.size()),
+        [&](unsigned index) { sorted.push_back(job.commands[index]); },
+        [&](const D3DMATRIX& matrix) {
+            auto& command = sorted.emplace_back();
+            command.slot = Transform;
+            command.bytes = sizeof(matrix);
+            new (command.data) D3DMATRIX(matrix);
+            command.run = [](IDirect3DDevice9* device, const void* data) noexcept {
+                return Invoke<Transform>(device, D3DTS_WORLD, static_cast<const D3DMATRIX*>(data));
+            };
+            return D3D_OK;
+        },
+        [&](IDirect3DBaseTexture9* texture) { return Append<Texture>(sorted, DWORD{0}, texture); },
+        [&](D3DSAMPLERSTATETYPE kind, DWORD value) { return Append<Sampler>(sorted, DWORD{0}, kind, value); },
+        [&](D3DRENDERSTATETYPE kind, DWORD value) { return Append<State>(sorted, kind, value); });
+    return job.palette.Prepare(sorted, job.initial.world, job.initial.material, meshes);
+}
+
+class Cache
+{
+    struct Entry
+    {
+        std::shared_ptr<Job> job;
+        std::vector<const void*> entities;
+        StateKey state;
+        unsigned frame = 0;
+        unsigned failedAt = 0;
+        std::uint64_t used = 0;
+        Pass pass = Pass::Visible;
+        bool failed = false;
+    };
+
+  public:
+    void BeginFrame(unsigned frame) noexcept
+    {
+        if (frame_ != frame)
+        {
+            frame_ = frame;
+            canUpload_ = true;
+        }
+    }
+
+    enum class Result
+    {
+        Stock,
+        Capture,
+        Replay
+    };
+    Result Select(IDirect3DDevice9* device, const void* const* entities, unsigned count, Pass pass,
+                  const StateKey& state, bool allowBuild)
+    {
+        active_ = nullptr;
+        auto& entries = pass == Pass::Alpha ? alphaEntries_ : opaqueEntries_;
+        Entry* oldest = &entries.front();
+        Entry* match = nullptr;
+        Entry* upload = nullptr;
+        for (auto& entry : entries)
+        {
+            if (entry.used < oldest->used)
+                oldest = &entry;
+            if (entry.pass == pass && SameEntities(entry.entities, entities, count) && entry.state == state)
+            {
+                if (entry.job && (entry.job->status.load(std::memory_order_acquire) == Job::Status::Obsolete ||
+                                  !assets::SourceBuffers().Current(entry.job->geometry.dependencies)))
+                {
+                    entry.job.reset();
+                    entry.failed = false;
+                }
+                match = &entry;
+            }
+            if (allowBuild && entry.job && !entry.failed &&
+                entry.job->status.load(std::memory_order_acquire) == Job::Status::Prepared &&
+                !entry.job->palette.Ready() && (!upload || entry.used > upload->used))
+                upload = &entry;
+        }
+        if (upload && canUpload_)
+        {
+            canUpload_ = false;
+            // The worker publishes completion and drops ownership under this lock.
+            // Only the render thread may own a palette once it contains COM objects.
+            {
+                std::lock_guard held(lock_);
+            }
+            if (!assets::SourceBuffers().Current(upload->job->geometry.dependencies))
+                upload->job.reset();
+            else
+            {
+                assets::excludePacketOutput = true;
+                upload->failed = upload->job->palette.Upload(device, 512 * 1024) == MatrixPalette::UploadStatus::Failed;
+                assets::excludePacketOutput = false;
+                if (upload->failed)
+                    upload->failedAt = frame_;
+            }
+        }
+        if (!allowBuild && (!match || !match->job || match->failed || !match->job->palette.Ready()))
+            return Result::Stock;
+        if (match)
+        {
+            if (match->job && !match->failed &&
+                match->job->status.load(std::memory_order_acquire) == Job::Status::Unsupported)
+            {
+                match->failed = true;
+                match->failedAt = frame_;
+            }
+            if (match->failed && frame_ - match->failedAt >= 120)
+            {
+                match->failed = false;
+                match->job.reset();
+            }
+            const auto repeated = match->frame + 1 == frame_;
+            match->frame = frame_;
+            match->used = ++clock_;
+            if (match->job && !match->failed &&
+                match->job->status.load(std::memory_order_acquire) == Job::Status::Prepared &&
+                match->job->palette.Ready())
+            {
+                active_ = match;
+                return Result::Replay;
+            }
+            if (!match->job && !match->failed && repeated && WorkerAvailable())
+            {
+                active_ = match;
+                return Result::Capture;
+            }
+            return Result::Stock;
+        }
+        oldest->job.reset();
+        oldest->entities.assign(entities, entities + count);
+        oldest->state = state;
+        oldest->frame = frame_;
+        oldest->used = ++clock_;
+        oldest->pass = pass;
+        oldest->failed = false;
+        return Result::Stock;
+    }
+
+    Job& Selected() noexcept
+    {
+        return *active_->job;
+    }
+    void RejectReplay() noexcept
+    {
+        if (active_)
+        {
+            active_->job.reset();
+            active_->frame = frame_ - 1;
+        }
+        active_ = nullptr;
+    }
+
+    void Submit(const Command* commands, unsigned count, std::uint64_t sourceEpoch)
+    {
+        auto job = std::make_shared<Job>();
+        job->initial = active_->state;
+        job->pass = active_->pass;
+        job->commands.assign(commands, commands + count);
+        if (!job->geometry.Freeze(job->initial.bindings, job->commands))
+        {
+            active_->failed = true;
+            active_->failedAt = frame_;
+            return;
+        }
+        if (assets::SourceBuffers().Epoch() != sourceEpoch)
+            return;
+        if (!worker_.joinable())
+            worker_ = std::thread([this] { Work(); });
+        active_->job = job;
+        {
+            std::lock_guard held(lock_);
+            pending_ = std::move(job);
+        }
+        ready_.notify_one();
+    }
+
+    void Clear() noexcept
+    {
+        active_ = nullptr;
+        opaqueEntries_ = {};
+        alphaEntries_ = {};
+    }
+
+  private:
+    bool WorkerAvailable()
+    {
+        std::lock_guard held(lock_);
+        return !busy_ && !pending_;
+    }
+
+    void Work()
+    {
+        for (;;)
+        {
+            std::shared_ptr<Job> job;
+            {
+                std::unique_lock held(lock_);
+                ready_.wait(held, [this] { return bool(pending_); });
+                job = std::move(pending_);
+                busy_ = true;
+            }
+            Job::Status result = Job::Status::Unsupported;
+            try
+            {
+                auto& mirror = assets::SourceBuffers();
+                const auto& dependencies = job->geometry.dependencies;
+                if (!mirror.Current(dependencies))
+                    result = Job::Status::Obsolete;
+                else if (job->geometry.Capture(job->initial.bindings, job->commands))
+                {
+                    if (BuildPacket(*job))
+                        result = Job::Status::Prepared;
+                }
+                else if (!mirror.Current(dependencies))
+                    result = Job::Status::Obsolete;
+            }
+            catch (const std::bad_alloc&)
+            {
+            }
+            job->geometry.meshes.clear();
+            {
+                std::lock_guard held(lock_);
+                job->status.store(result, std::memory_order_release);
+                job.reset();
+                busy_ = false;
+            }
+        }
+    }
+
+    std::array<Entry, 24> opaqueEntries_;
+    std::array<Entry, 24> alphaEntries_;
+    Entry* active_ = nullptr;
+    unsigned frame_ = ~0u;
+    std::uint64_t clock_ = 0;
+    bool canUpload_ = false, busy_ = false;
+    std::mutex lock_;
+    std::condition_variable ready_;
+    std::shared_ptr<Job> pending_;
+    std::thread worker_;
+};
+
+class Recorder;
+thread_local Recorder* recorder = nullptr;
+void ResourceWrite() noexcept;
+
+class Recorder
+{
+    enum class Mode
+    {
+        Stock,
+        Capture,
+        Replay
+    };
+    static constexpr unsigned kCommandCapacity = 8192;
+
+  public:
+    explicit Recorder(IDirect3DDevice9* device) noexcept : device_(device) {}
+    IDirect3DDevice9* Device() const noexcept
+    {
+        return device_;
+    }
+    void BeginFrame(unsigned frame) noexcept
+    {
+        cache_.BeginFrame(frame);
+    }
+    void Reset() noexcept
+    {
+        Interrupt();
+        cache_.Clear();
+        usable_ = false;
+    }
+    bool Usable() const noexcept
+    {
+        return usable_;
+    }
+
+    void Begin(const void* const* entities, unsigned count, Pass pass, bool allowBuild) noexcept
+    {
+        StateKey state;
+        if (recorder || !usable_ || !state.Read(device_, pass))
+            return;
+        cursor_ = 0;
+        try
+        {
+            const auto selected = cache_.Select(device_, entities, count, pass, state, allowBuild);
+            if (selected == Cache::Result::Stock)
+                return;
+            if (selected == Cache::Result::Replay)
+            {
+                const auto version = assets::Current(pass);
+                lease_.emplace(pass, version.content);
+                if (!*lease_ || !assets::SourceBuffers().Current(cache_.Selected().geometry.dependencies))
+                {
+                    lease_.reset();
+                    return;
+                }
+                mode_ = Mode::Replay;
+            }
+            else
+            {
+                mode_ = Mode::Capture;
+                epoch_ = assets::SourceBuffers().Epoch();
+                Retain(state.material.texture);
+                Retain(state.bindings.indices);
+                Retain(state.bindings.declaration);
+                for (const auto& stream : state.bindings.streams)
+                    Retain(
+                        const_cast<IDirect3DVertexBuffer9*>(static_cast<const IDirect3DVertexBuffer9*>(stream.buffer)));
+            }
+            recorder = this;
+            assets::beforeResourceWrite = &ResourceWrite;
+        }
+        catch (const std::bad_alloc&)
+        {
+            Interrupt();
+        }
+    }
+
+    void Finish() noexcept
+    {
+        const auto mode = mode_;
+        Disarm();
+        if (mode == Mode::Capture)
+        {
+            Flush(commands_.data(), cursor_);
+            if (cursor_ && epoch_ == assets::SourceBuffers().Epoch())
+            {
+                try
+                {
+                    cache_.Submit(commands_.data(), cursor_, epoch_);
+                }
+                catch (const std::exception&)
+                {
+                }
+            }
+        }
+        else if (mode == Mode::Replay)
+        {
+            auto& job = cache_.Selected();
+            bool started = false;
+            if (cursor_ == job.commands.size() && assets::SourceBuffers().Current(job.geometry.dependencies))
+            {
+                const auto result = job.palette.Play(device_, started);
+                if (FAILED(result))
+                    usable_ = false;
+            }
+            if (!started)
+            {
+                Flush(job.commands.data(), cursor_);
+                cache_.RejectReplay();
+            }
+            lease_.reset();
+        }
+        Release();
+    }
+
+    void Interrupt() noexcept
+    {
+        const auto mode = mode_;
+        Disarm();
+        if (mode == Mode::Capture)
+            Flush(commands_.data(), cursor_);
+        else if (mode == Mode::Replay)
+        {
+            Flush(cache_.Selected().commands.data(), cursor_);
+            lease_.reset();
+            cache_.RejectReplay();
+        }
+        Release();
+    }
+
+    void Hold(IUnknown* resource) noexcept
+    {
+        if (!Retain(resource))
+            Interrupt();
+    }
+
+    template <class Payload>
+    HRESULT CommandFor(unsigned slot, const Payload& payload, Command::Execute execute) noexcept
+    {
+        static_assert(sizeof(Payload) <= sizeof(Command::data) && alignof(Payload) <= 16);
+        if (mode_ == Mode::Replay)
+        {
+            const auto& stream = cache_.Selected().commands;
+            if (cursor_ < stream.size())
+            {
+                const auto& expected = stream[cursor_];
+                if (expected.slot == slot && expected.run == execute && expected.bytes == sizeof(payload) &&
+                    !std::memcmp(expected.data, &payload, sizeof(payload)))
+                {
+                    ++cursor_;
+                    return D3D_OK;
+                }
+            }
+            Interrupt();
+        }
+        else if (mode_ == Mode::Capture && cursor_ < commands_.size())
+        {
+            auto& command = commands_[cursor_++];
+            command = {};
+            command.run = execute;
+            command.slot = slot;
+            command.bytes = sizeof(payload);
+            new (command.data) Payload(payload);
+            return D3D_OK;
+        }
+        else
+            Interrupt();
+        return execute(device_, &payload);
+    }
+
+  private:
+    void Disarm() noexcept
+    {
+        if (recorder == this)
+        {
+            assets::beforeResourceWrite = nullptr;
+            recorder = nullptr;
+        }
+        mode_ = Mode::Stock;
+    }
+
+    void Flush(const Command* commands, unsigned count) noexcept
+    {
+        for (unsigned i = 0; i < count; ++i)
+            if (FAILED(commands[i].run(device_, commands[i].data)))
+                usable_ = false;
+    }
+
+    bool Retain(IUnknown* resource) noexcept
+    {
+        if (!resource)
+            return true;
+        const auto end = references_.begin() + referenceCount_;
+        if (std::find(references_.begin(), end, resource) != end)
+            return true;
+        if (referenceCount_ == references_.size())
+            return false;
+        resource->AddRef();
+        references_[referenceCount_++] = resource;
+        return true;
+    }
+
+    void Release() noexcept
+    {
+        while (referenceCount_)
+            references_[--referenceCount_]->Release();
+    }
+
+    IDirect3DDevice9* const device_;
+    Cache cache_;
+    std::array<Command, kCommandCapacity> commands_;
+    std::array<IUnknown*, 256> references_{};
+    std::optional<assets::CacheLease> lease_;
+    std::uint64_t epoch_ = 0;
+    unsigned cursor_ = 0, referenceCount_ = 0;
+    Mode mode_ = Mode::Stock;
+    bool usable_ = true;
+};
+
+void ResourceWrite() noexcept
+{
+    if (recorder)
+        recorder->Interrupt();
+}
+
+template <unsigned Index, class... Args>
+HRESULT WINAPI Scalar(IDirect3DDevice9* device, Args... args) noexcept
+{
+    if (!recorder || recorder->Device() != device)
+        return Invoke<Index>(device, args...);
+    using Payload = std::tuple<Args...>;
+    return recorder->CommandFor(Index, Payload(args...), [](IDirect3DDevice9* target, const void* raw) noexcept {
+        return std::apply([&](Args... values) { return Invoke<Index>(target, values...); },
+                          *static_cast<const Payload*>(raw));
+    });
+}
+
+template <unsigned Index, class... Args>
+HRESULT WINAPI Fence(IDirect3DDevice9* device, Args... args) noexcept
+{
+    if (recorder && recorder->Device() == device)
+        recorder->Interrupt();
+    return Invoke<Index>(device, args...);
+}
+
+template <unsigned Index, class T>
+HRESULT WINAPI Copy(IDirect3DDevice9* device, const T* input) noexcept
+{
+    if (!recorder || recorder->Device() != device || !input)
+        return Fence<Index>(device, input);
+    return recorder->CommandFor(Index, *input, [](IDirect3DDevice9* target, const void* raw) noexcept {
+        return Invoke<Index>(target, static_cast<const T*>(raw));
+    });
+}
+
+template <unsigned Index, class K, class T>
+HRESULT WINAPI CopyIndexed(IDirect3DDevice9* device, K key, const T* input) noexcept
+{
+    if (!recorder || recorder->Device() != device || !input)
+        return Fence<Index>(device, key, input);
+    using Payload = IndexedCopy<K, T>;
+    return recorder->CommandFor(Index, Payload{key, *input}, [](IDirect3DDevice9* target, const void* raw) noexcept {
+        const auto& value = *static_cast<const Payload*>(raw);
+        return Invoke<Index>(target, value.key, &value.payload);
+    });
+}
+
+template <unsigned Index, unsigned Resource, class... Args>
+HRESULT WINAPI Bind(IDirect3DDevice9* device, Args... args) noexcept
+{
+    if (!recorder || recorder->Device() != device)
+        return Invoke<Index>(device, args...);
+    using Payload = Binding<Args...>;
+    auto values = std::tuple<Args...>(args...);
+    recorder->Hold(static_cast<IUnknown*>(std::get<Resource>(values)));
+    if (!recorder)
+        return Invoke<Index>(device, args...);
+    return recorder->CommandFor(
+        Index, Payload{values, nullptr}, [](IDirect3DDevice9* target, const void* raw) noexcept {
+            const auto& payload = *static_cast<const Payload*>(raw);
+            return std::apply([&](Args... values) { return Invoke<Index>(target, values...); }, payload.input);
+        });
+}
+
+struct Hook
+{
+    unsigned index;
+    void* replacement;
+    DWORD protection = 0;
+};
+
+#define PACKET_HOOK(index, ...)                                                                                        \
+    Hook                                                                                                               \
+    {                                                                                                                  \
+        index, reinterpret_cast<void*>(&__VA_ARGS__)                                                                   \
+    }
+std::array hooks{
+    PACKET_HOOK(17, Fence<17, const RECT*, const RECT*, HWND, const RGNDATA*>),
+    PACKET_HOOK(37, Fence<37, DWORD, IDirect3DSurface9*>),
+    PACKET_HOOK(38, Fence<38, DWORD, IDirect3DSurface9**>),
+    PACKET_HOOK(39, Fence<39, IDirect3DSurface9*>),
+    PACKET_HOOK(40, Fence<40, IDirect3DSurface9**>),
+    PACKET_HOOK(41, Fence<41>),
+    PACKET_HOOK(42, Fence<42>),
+    PACKET_HOOK(43, Fence<43, DWORD, const D3DRECT*, DWORD, D3DCOLOR, float, DWORD>),
+    PACKET_HOOK(Transform, CopyIndexed<Transform, D3DTRANSFORMSTATETYPE, D3DMATRIX>),
+    PACKET_HOOK(ReadTransform, Fence<ReadTransform, D3DTRANSFORMSTATETYPE, D3DMATRIX*>),
+    PACKET_HOOK(46, Fence<46, D3DTRANSFORMSTATETYPE, const D3DMATRIX*>),
+    PACKET_HOOK(Viewport, Fence<Viewport, const D3DVIEWPORT9*>),
+    PACKET_HOOK(ReadViewport, Fence<ReadViewport, D3DVIEWPORT9*>),
+    PACKET_HOOK(Material, Copy<Material, D3DMATERIAL9>),
+    PACKET_HOOK(ReadMaterial, Fence<ReadMaterial, D3DMATERIAL9*>),
+    PACKET_HOOK(Light, Fence<Light, DWORD, const D3DLIGHT9*>),
+    PACKET_HOOK(ReadLight, Fence<ReadLight, DWORD, D3DLIGHT9*>),
+    PACKET_HOOK(EnableLight, Fence<EnableLight, DWORD, BOOL>),
+    PACKET_HOOK(ReadLightEnable, Fence<ReadLightEnable, DWORD, BOOL*>),
+    PACKET_HOOK(SetPlane, Fence<SetPlane, DWORD, const float*>),
+    PACKET_HOOK(ReadPlane, Fence<ReadPlane, DWORD, float*>),
+    PACKET_HOOK(State, Scalar<State, D3DRENDERSTATETYPE, DWORD>),
+    PACKET_HOOK(ReadState, Fence<ReadState, D3DRENDERSTATETYPE, DWORD*>),
+    PACKET_HOOK(ReadTexture, Fence<ReadTexture, DWORD, IDirect3DBaseTexture9**>),
+    PACKET_HOOK(Texture, Bind<Texture, 1, DWORD, IDirect3DBaseTexture9*>),
+    PACKET_HOOK(ReadTextureStage, Fence<ReadTextureStage, DWORD, D3DTEXTURESTAGESTATETYPE, DWORD*>),
+    PACKET_HOOK(TextureStage, Scalar<TextureStage, DWORD, D3DTEXTURESTAGESTATETYPE, DWORD>),
+    PACKET_HOOK(ReadSampler, Fence<ReadSampler, DWORD, D3DSAMPLERSTATETYPE, DWORD*>),
+    PACKET_HOOK(Sampler, Scalar<Sampler, DWORD, D3DSAMPLERSTATETYPE, DWORD>),
+    PACKET_HOOK(Palette, Fence<Palette, UINT>),
+    PACKET_HOOK(Scissor, Fence<Scissor, const RECT*>),
+    PACKET_HOOK(ReadScissor, Fence<ReadScissor, RECT*>),
+    PACKET_HOOK(Draw, Fence<Draw, D3DPRIMITIVETYPE, UINT, UINT>),
+    PACKET_HOOK(Indexed, Scalar<Indexed, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT>),
+    PACKET_HOOK(DrawUp, Fence<DrawUp, D3DPRIMITIVETYPE, UINT, const void*, UINT>),
+    PACKET_HOOK(IndexedUp,
+                Fence<IndexedUp, D3DPRIMITIVETYPE, UINT, UINT, UINT, const void*, D3DFORMAT, const void*, UINT>),
+    PACKET_HOOK(85, Fence<85, UINT, UINT, UINT, IDirect3DVertexBuffer9*, IDirect3DVertexDeclaration9*, DWORD>),
+    PACKET_HOOK(Declaration, Bind<Declaration, 0, IDirect3DVertexDeclaration9*>),
+    PACKET_HOOK(ReadDeclaration, Fence<ReadDeclaration, IDirect3DVertexDeclaration9**>),
+    PACKET_HOOK(Fvf, Fence<Fvf, DWORD>),
+    PACKET_HOOK(ReadFvf, Fence<ReadFvf, DWORD*>),
+    PACKET_HOOK(VertexShader, Fence<VertexShader, IDirect3DVertexShader9*>),
+    PACKET_HOOK(ReadVertexShader, Fence<ReadVertexShader, IDirect3DVertexShader9**>),
+    PACKET_HOOK(Stream, Bind<Stream, 1, UINT, IDirect3DVertexBuffer9*, UINT, UINT>),
+    PACKET_HOOK(ReadStream, Fence<ReadStream, UINT, IDirect3DVertexBuffer9**, UINT*, UINT*>),
+    PACKET_HOOK(Frequency, Fence<Frequency, UINT, UINT>),
+    PACKET_HOOK(ReadFrequency, Fence<ReadFrequency, UINT, UINT*>),
+    PACKET_HOOK(IndexBuffer, Bind<IndexBuffer, 0, IDirect3DIndexBuffer9*>),
+    PACKET_HOOK(ReadIndices, Fence<ReadIndices, IDirect3DIndexBuffer9**>),
+    PACKET_HOOK(PixelShader, Fence<PixelShader, IDirect3DPixelShader9*>),
+    PACKET_HOOK(ReadPixelShader, Fence<ReadPixelShader, IDirect3DPixelShader9**>)};
+#undef PACKET_HOOK
+
+void** deviceTable = nullptr;
+Recorder* runtime = nullptr;
+assets::ResetObserver resetLayers = nullptr;
+device_route::Route deviceRoute;
+
+bool InstallDeviceCommands(IDirect3DDevice9* device, const void* codeOwner) noexcept
+{
+    auto** table = *reinterpret_cast<void***>(device);
+    if (!device_route::Region(table, device_route::kDeviceMethods * sizeof(void*)))
+        return false;
+    unsigned writable = 0, installed = 0;
+    for (; writable < hooks.size(); ++writable)
+    {
+        auto& hook = hooks[writable];
+        auto* raw = table[hook.index];
+        if (device_route::Region(raw, 1, true) != codeOwner ||
+            !VirtualProtect(table + hook.index, sizeof(void*), PAGE_READWRITE, &hook.protection))
+            break;
+        original[hook.index] = raw;
+    }
+    if (writable == hooks.size())
+        for (; installed < hooks.size(); ++installed)
+        {
+            const auto& hook = hooks[installed];
+            if (InterlockedCompareExchangePointer(table + hook.index, hook.replacement, original[hook.index]) !=
+                original[hook.index])
+                break;
+        }
+    const bool success = installed == hooks.size();
+    if (!success)
+        while (installed)
+        {
+            const auto& hook = hooks[--installed];
+            InterlockedCompareExchangePointer(table + hook.index, original[hook.index], hook.replacement);
+        }
+    while (writable)
+    {
+        const auto& hook = hooks[--writable];
+        DWORD unused = 0;
+        VirtualProtect(table + hook.index, sizeof(void*), hook.protection, &unused);
+    }
+    if (success)
+        deviceTable = table;
+    return success;
+}
+
+void RemoveDeviceCommands() noexcept
+{
+    if (!deviceTable)
+        return;
+    for (const auto& hook : hooks)
+    {
+        DWORD previous = 0;
+        auto** slot = deviceTable + hook.index;
+        if (VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &previous))
+        {
+            InterlockedCompareExchangePointer(slot, original[hook.index], hook.replacement);
+            DWORD unused = 0;
+            VirtualProtect(slot, sizeof(void*), previous, &unused);
+        }
+    }
+    deviceTable = nullptr;
+}
+
+void ResetDevice(void*) noexcept
+{
+    if (runtime)
+        runtime->Reset();
+    assets::StopBufferCapture();
+    RemoveDeviceCommands();
+    resetLayers(nullptr);
+}
+
+template <class T>
+struct ReleaseCom
+{
+    void operator()(T* object) const noexcept
+    {
+        object->Release();
+    }
+};
+template <class T>
+using Com = std::unique_ptr<T, ReleaseCom<T>>;
+
+void PrepareDevice(IDirect3DDevice9* gameDevice) noexcept
+{
+    // The packet shader and fixed-function emulation were checked on DXVK.
+    if (runtime)
+        return;
+    auto* device = deviceRoute.Resolve(gameDevice);
+    auto** table = device_route::Methods(device);
+    if (!table)
+        return;
+    const auto* backend = device_route::Region(table, sizeof(void*));
+    const auto* query = device_route::Region(table[0], 1, true);
+    if (!backend || !query || (query != backend && query != GetModuleHandleW(L"apphelp.dll")))
+        return;
+    constexpr GUID interop{0x2eaa4b89, 0x0107, 0x4bdb, {0x87, 0xf7, 0x0f, 0x54, 0x1c, 0x49, 0x3c, 0xe0}};
+    IUnknown* identity = nullptr;
+    const auto result = device->QueryInterface(interop, reinterpret_cast<void**>(&identity));
+    const Com<IUnknown> supported(identity);
+    if (FAILED(result) || !supported)
+        return;
+    // A proxy can forward QueryInterface even when its other methods have side effects.
+    // The verified backend owns both interfaces.
+    if (device_route::Region(*reinterpret_cast<void***>(identity), sizeof(void*)) != backend)
+        return;
+    IDirect3DTexture9* texture = nullptr;
+    if (FAILED(device->CreateTexture(1, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &texture, nullptr)))
+        return;
+    const Com<IDirect3DTexture9> keepTexture(texture);
+    IDirect3DVertexBuffer9* vertex = nullptr;
+    if (FAILED(device->CreateVertexBuffer(128, 0, 0, D3DPOOL_MANAGED, &vertex, nullptr)))
+        return;
+    const Com<IDirect3DVertexBuffer9> keepVertex(vertex);
+    IDirect3DIndexBuffer9* index = nullptr;
+    if (FAILED(device->CreateIndexBuffer(16, 0, D3DFMT_INDEX16, D3DPOOL_MANAGED, &index, nullptr)))
+        return;
+    const Com<IDirect3DIndexBuffer9> keepIndex(index);
+
+    auto pending = std::unique_ptr<Recorder>(new (std::nothrow) Recorder(device));
+    if (!pending || !InstallDeviceCommands(device, backend))
+        return;
+    if (!assets::InstallDevice(device, texture, vertex, index, nullptr, &ResetDevice, true))
+    {
+        RemoveDeviceCommands();
+        return;
+    }
+    // The plugin is pinned. The worker and recorder have process lifetime.
+    runtime = pending.release();
+}
+
+constexpr std::uintptr_t kBootstrap = 0x7F6858;
+std::uintptr_t vertexManager = 0;
+
+void __cdecl ObserveDevice() noexcept
+{
+    PrepareDevice(*reinterpret_cast<IDirect3DDevice9**>(0xC97C28));
+}
+
+__declspec(naked) void BeforeVertexManager()
+{
+    // An earlier ASI may depend on the original register state and return address.
+    __asm {
+        pushfd
+        pushad
+        call ObserveDevice
+        popad
+        popfd
+        jmp dword ptr [vertexManager]
+    }
+}
+} // namespace
+
+bool Install(HMODULE module, assets::ResetObserver reset) noexcept
+{
+    if (settings::Read(module, L"World", L"PacketRenderer") == 0)
+        return false;
+    if (reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) != 0x400000)
+        return false;
+    constexpr unsigned char expected[]{0xe8, 0x02, 0x59, 0xcd, 0xff, 0xe8, 0x2d, 0x4c,
+                                       0x00, 0x00, 0xe8, 0x68, 0x62, 0x00, 0x00, 0xe8};
+    const auto* signature = reinterpret_cast<const void*>(kBootstrap - 15);
+    if (device_route::Region(signature, sizeof(expected) + sizeof(std::uint32_t), true) !=
+            reinterpret_cast<const void*>(0x400000) ||
+        std::memcmp(signature, expected, sizeof(expected)))
+        return false;
+    auto* operand = reinterpret_cast<void*>(kBootstrap + 1);
+    std::uint32_t previous = 0;
+    std::memcpy(&previous, operand, sizeof(previous));
+    const auto target = kBootstrap + 5 + previous;
+    if ((target >= kBootstrap - 15 && target <= kBootstrap + 5) ||
+        !device_route::Region(reinterpret_cast<const void*>(target), 1, true))
+        return false;
+    DWORD old = 0;
+    if (!VirtualProtect(operand, sizeof(std::uint32_t), PAGE_EXECUTE_READWRITE, &old))
+        return false;
+    resetLayers = reset;
+    vertexManager = target;
+    const auto relative = reinterpret_cast<std::uintptr_t>(&BeforeVertexManager) - (kBootstrap + 5);
+    std::memcpy(operand, &relative, sizeof(std::uint32_t));
+    DWORD unused = 0;
+    VirtualProtect(operand, sizeof(std::uint32_t), old, &unused);
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(kBootstrap), 5);
+    return true;
+}
+
+bool Available(IDirect3DDevice9* device, device_route::Regions& memory) noexcept
+{
+    if (!runtime || !deviceTable)
+        return false;
+    auto* backend = runtime->Device();
+    if (runtime->Usable() && (deviceRoute.Intact(device, backend, memory) || deviceRoute.Resolve(device) == backend) &&
+        device_route::BackendTableIntact(backend, deviceTable, memory) && assets::HooksIntact(memory) &&
+        assets::DeviceHooksIntact(backend) && std::all_of(hooks.begin(), hooks.end(), [](const auto& hook) {
+            return deviceTable[hook.index] == hook.replacement;
+        }))
+        return deviceRoute.CallbacksIdle(memory);
+    runtime->Reset();
+    assets::StopBufferCapture();
+    RemoveDeviceCommands();
+    return false;
+}
+
+void BeginFrame(unsigned frame) noexcept
+{
+    runtime->BeginFrame(frame);
+}
+void BeginRange(const void* const* entities, unsigned count, Pass pass, bool allowBuild) noexcept
+{
+    if (deviceRoute.CallbacksIdle())
+        runtime->Begin(entities, count, pass, allowBuild);
+}
+void EndRange() noexcept
+{
+    if (deviceRoute.CallbacksIdle())
+        runtime->Finish();
+    else
+        runtime->Interrupt();
+}
+
+} // namespace world_packets

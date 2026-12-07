@@ -6,7 +6,10 @@ namespace performance
 // and C++ hooks only read it.
 extern volatile long enabled;
 
-inline bool IsEnabled() noexcept { return enabled != 0; }
+inline bool IsEnabled() noexcept
+{
+    return enabled != 0;
+}
 
 void PollShortcut() noexcept;
-}
+} // namespace performance

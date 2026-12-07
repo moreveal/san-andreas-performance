@@ -1,0 +1,3 @@
+[submodule "vendor/kthook"]
+	path = vendor/kthook
+	url = https://github.com/kin4stat/kthook.git
