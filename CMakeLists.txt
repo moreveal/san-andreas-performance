@@ -23,6 +23,9 @@ include(FetchContent)
 FetchContent_Declare(audio_runtime
     GIT_REPOSITORY https://github.com/sonochiwa/sa-audio-runtime.git
     GIT_TAG 482fe430b0288edd21a3c3340ed1373de088d2ae
+    PATCH_COMMAND "${CMAKE_COMMAND}"
+        "-DPATCH_FILE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/audio-runtime-queue.patch"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplyPatch.cmake"
 )
 FetchContent_MakeAvailable(audio_runtime)
 

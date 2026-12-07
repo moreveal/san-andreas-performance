@@ -163,7 +163,7 @@ struct Batch
 
 thread_local Capture* capture = nullptr;
 thread_local Batch* frame = nullptr;
-thread_local EdgeIndex mainIndex;
+thread_local std::unique_ptr<EdgeIndex> mainIndex;
 thread_local const Edge* lastList = nullptr;
 thread_local const std::uint16_t* lastCount = nullptr;
 thread_local unsigned expectedCount = 0;
@@ -335,15 +335,18 @@ unsigned __cdecl Toggle(Edge* list, std::uint16_t* count, unsigned a, unsigned b
 
     if (*count == 0)
     {
-        mainIndex.Reset();
+        if (!mainIndex)
+            mainIndex.reset(new (std::nothrow) EdgeIndex);
+        if (mainIndex)
+            mainIndex->Reset();
         lastList = list;
         lastCount = count;
         expectedCount = 0;
     }
-    if (lastList != list || lastCount != count || expectedCount != *count)
+    if (!mainIndex || lastList != list || lastCount != count || expectedCount != *count)
         return stencil::ToggleLinear(list, *count, edge);
 
-    const auto slot = mainIndex.Toggle(list, *count, edge);
+    const auto slot = mainIndex->Toggle(list, *count, edge);
     expectedCount = *count;
     return slot;
 }

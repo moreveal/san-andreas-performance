@@ -38,8 +38,13 @@ struct ResourceWatch
 {
     static constexpr unsigned slots = 8192;
     std::array<const void*, slots> watched{};
-    std::uint64_t revision = 1;
+    std::uint64_t changes = 0;
     bool armed = false;
+
+    std::uint64_t Version() const noexcept
+    {
+        return changes + 1;
+    }
 
     bool Find(const void* resource, bool insert) noexcept
     {
@@ -87,7 +92,7 @@ struct Tracker
     {
         for (auto& pass : passes)
             if (pass.armed && pass.Find(resource, false))
-                ++pass.revision;
+                ++pass.changes;
     }
 
     void Begin(const void* resource, unsigned kind, const void* handle = nullptr) noexcept
@@ -462,7 +467,7 @@ bool Watch(Pass pass, const void* const* resources, std::size_t count) noexcept
     watch.armed = count != 0;
     for (std::size_t i = 0; i < count; ++i)
         watch.Find(resources[i], true);
-    ++watch.revision;
+    ++watch.changes;
     ReleaseSRWLockExclusive(&tracker.lock);
     return true;
 }
@@ -484,7 +489,7 @@ Revision Current(Pass pass) noexcept
 {
     AcquireSRWLockShared(&tracker.lock);
     auto& watch = tracker.passes[static_cast<unsigned>(pass)];
-    const Revision result{watch.revision, Pending(watch)};
+    const Revision result{watch.Version(), Pending(watch)};
     ReleaseSRWLockShared(&tracker.lock);
     return result;
 }
@@ -493,7 +498,7 @@ CacheLease::CacheLease(Pass pass, std::uint64_t version) noexcept
 {
     AcquireSRWLockShared(&tracker.lock);
     auto& watch = tracker.passes[static_cast<unsigned>(pass)];
-    acquired_ = watch.revision == version && !Pending(watch);
+    acquired_ = watch.Version() == version && !Pending(watch);
     if (!acquired_)
         ReleaseSRWLockShared(&tracker.lock);
 }
@@ -672,7 +677,7 @@ HRESULT WINAPI ResetDevice(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* conf
     {
         AcquireSRWLockExclusive(&tracker.lock);
         for (auto& pass : tracker.passes)
-            ++pass.revision;
+            ++pass.changes;
         ReleaseSRWLockExclusive(&tracker.lock);
         resetObserver(resetContext);
         if (auto* mirror = capturedBuffers.load(std::memory_order_acquire))
