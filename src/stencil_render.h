@@ -65,5 +65,6 @@ void SubmitVolumes(const ShadowObject* volume, ImmediateVertex* scratch, std::ui
         submit(used);
 }
 
+void EnableOpaqueVolumeFastPath() noexcept;
 void RenderVolumesHook();
 } // namespace stencil

@@ -952,6 +952,21 @@ bool NativeStencilRenderMatches() noexcept
            MatchesFunction(0x40E970, 0x12, 0x534EE7230A47F919ull, raw);
 }
 
+bool NativeVolumeRasterMatches() noexcept
+{
+    constexpr std::array<std::uintptr_t, 0> raw{};
+    // The submission callback is either empty or increments the Im3D counter.
+    const bool callbackMatches =
+        MatchesFunction(0x141330, 1, 0xAF647E4C8602FFD2ull, raw) ||
+        (MatchesFunction(0x141330, 7, 0xD8C14023A7761A6Cull, raw) &&
+         MatchesFunction(0x09B56, 11, 0x278BB81E8475D631ull, raw));
+    return callbackMatches && MatchesFunction(0x3FE420, 0x5D5, 0x0C28994E95727C6Cull, raw) &&
+           MatchesFunction(0x3FD810, 0x205, 0x70C0212A95908A43ull, raw) &&
+           MatchesFunction(0x3FE0A0, 0xEB, 0xC3A8DD042342F026ull, raw) &&
+           MatchesFunction(0x3FDCD0, 0x177, 0xF1AFA971C427D6F8ull, raw) &&
+           MatchesFunction(0x3FC340, 0x5A, 0x337F4B1138807123ull, raw);
+}
+
 bool NativeCollisionMatches() noexcept
 {
     if (imageBase != 0x400000)
@@ -1399,7 +1414,11 @@ void Install(HMODULE module) noexcept
     {
         WritableCode render(kRenderVolumesCall.rva, 5);
         if (render)
+        {
+            if (NativeVolumeRasterMatches())
+                stencil::EnableOpaqueVolumeFastPath();
             RedirectCall(kRenderVolumesCall.rva, &stencil::RenderVolumesHook);
+        }
     }
     if (!shadowMatches)
         return;

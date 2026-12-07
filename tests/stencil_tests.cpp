@@ -1,4 +1,5 @@
 #include "stencil.h"
+#include "stencil_d3d9.h"
 #include "stencil_render.h"
 #include "weather_emission.h"
 #include "world_packets/device_route.h"
@@ -21,6 +22,16 @@ void Require(bool pass, const char* message)
         std::cerr << message << '\n';
         std::exit(1);
     }
+}
+
+void TestOpaqueAlpha()
+{
+    Require(AlphaTestAcceptsOpaque(D3DCMP_GREATEREQUAL, 2), "An opaque shadow must pass the usual alpha test");
+    Require(AlphaTestAcceptsOpaque(D3DCMP_GREATER, 128),
+            "An opaque shadow must pass a strict midrange alpha test");
+    Require(!AlphaTestAcceptsOpaque(D3DCMP_GREATER, 255), "Keep an alpha test that rejects opaque shadows");
+    Require(!AlphaTestAcceptsOpaque(D3DCMP_GREATEREQUAL, 255), "Keep an alpha test at the quantization edge");
+    Require(!AlphaTestAcceptsOpaque(D3DCMP_LESSEQUAL, 128), "Keep an alpha test with an upper threshold");
 }
 
 void TestD3DForwarders()
@@ -165,6 +176,7 @@ int main()
     TestSaturation();
     TestSides();
     TestVolumeBatches();
+    TestOpaqueAlpha();
     TestD3DForwarders();
     TestWeatherEmission();
 }

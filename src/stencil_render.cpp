@@ -8,7 +8,16 @@ namespace
 {
 constexpr std::uintptr_t nativeRenderVolumes = 0x710D50;
 constexpr std::uintptr_t afterSecondPass = 0x711513;
+constexpr std::uintptr_t nativeSetRwState = 0x7FE420;
+constexpr std::uintptr_t nativeGetRwState = 0x7FD810;
 constexpr unsigned minimumVertices = 1024;
+bool opaqueVolumeFastPath = false;
+
+enum RenderState
+{
+    TextureRaster = 1,
+    VertexAlphaEnable = 12
+};
 
 struct ImmediatePipelines
 {
@@ -42,6 +51,7 @@ bool __cdecl RenderSinglePass(const std::uint32_t* color) noexcept
 
     using FlushStates = void(__cdecl*)();
     using SetRwState = int(__cdecl*)(int state, void* value);
+    using GetRwState = int(__cdecl*)(int state, void* value);
     using Transform = void*(__cdecl*)(ImmediateVertex*, unsigned, const void*, unsigned);
     using RenderTriangles = int(__cdecl*)(int primitive);
     using Im3DEnd = int(__cdecl*)();
@@ -59,6 +69,7 @@ bool __cdecl RenderSinglePass(const std::uint32_t* color) noexcept
         return false;
 
     const auto setState = *reinterpret_cast<const SetRwState*>(engine + 0x20);
+    const auto getState = *reinterpret_cast<const GetRwState*>(engine + 0x24);
 
     // The stock pass enqueues its first-face state in RenderWare. Apply it
     // before temporarily overriding device states outside RenderWare's cache.
@@ -68,13 +79,24 @@ bool __cdecl RenderSinglePass(const std::uint32_t* color) noexcept
         if (!state.Enable())
             return false;
 
+        VolumeRasterState raster(*device);
+        const void* texture{};
+        int vertexAlpha{};
+        // With a null raster and vertex alpha already enabled, Im3D leaves
+        // the cached blend and alpha-test states alone during submission.
+        if (opaqueVolumeFastPath && setState == reinterpret_cast<SetRwState>(nativeSetRwState) &&
+            getState == reinterpret_cast<GetRwState>(nativeGetRwState) &&
+            getState(TextureRaster, &texture) && !texture &&
+            getState(VertexAlphaEnable, &vertexAlpha) && vertexAlpha == TRUE)
+            raster.EnableForOpaqueVolumes();
+
         auto* vertices = reinterpret_cast<ImmediateVertex*>(0xC4D958);
         auto& vertexCount = *reinterpret_cast<unsigned*>(0xC4B950);
         auto& indexCount = *reinterpret_cast<unsigned*>(0xC4B954);
         indexCount = 0;
         SubmitVolumes(scene, vertices, *color, [&](unsigned count) {
             vertexCount = count;
-            setState(1, nullptr);                           // rwRENDERSTATETEXTURERASTER
+            setState(TextureRaster, nullptr);
             reinterpret_cast<void(__cdecl*)()>(0x541330)(); // Native flush callback
             if (reinterpret_cast<Transform>(0x7EF450)(vertices, count, nullptr, 0x18))
             {
@@ -93,6 +115,11 @@ bool __cdecl RenderSinglePass(const std::uint32_t* color) noexcept
     return true;
 }
 } // namespace
+
+void EnableOpaqueVolumeFastPath() noexcept
+{
+    opaqueVolumeFastPath = true;
+}
 
 __declspec(naked) void RenderVolumesHook()
 {
