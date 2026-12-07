@@ -96,6 +96,7 @@ class MatrixPalette
     std::vector<std::uint32_t> stagingIndices_;
     unsigned verticesUploaded_ = 0, indicesUploaded_ = 0;
     bool uploadComplete_ = false;
+    unsigned matrixSlots_ = 1, textureSlots_ = 1;
 
   public:
     bool Ready() const noexcept
@@ -121,6 +122,7 @@ class MatrixPalette
         stagingIndices_.clear();
         verticesUploaded_ = indicesUploaded_ = 0;
         uploadComplete_ = false;
+        matrixSlots_ = textureSlots_ = 1;
         ops_.clear();
         groups_.clear();
         transforms_.clear();
@@ -239,7 +241,7 @@ class MatrixPalette
             if (cmd.slot == State)
             {
                 const auto state = std::get<0>(*reinterpret_cast<const SetRender*>(cmd.data));
-                if (state == D3DRS_VERTEXBLEND || state == D3DRS_INDEXEDVERTEXBLENDENABLE)
+                if (state == D3DRS_VERTEXBLEND || state == D3DRS_INDEXEDVERTEXBLENDENABLE || state == D3DRS_FILLMODE)
                     return false;
             }
             flush();
@@ -304,6 +306,7 @@ class MatrixPalette
                     return false;
                 resident[slot] = id;
                 group.binds.emplace_back(slot, id);
+                matrixSlots_ |= 1u << slot;
             }
 
             for (auto id : group.textures)
@@ -336,6 +339,7 @@ class MatrixPalette
                     return false;
                 residentTextures[slot] = id;
                 group.texBinds.emplace_back(slot, id);
+                textureSlots_ |= 1u << slot;
             }
             group.start = unsigned(indices.size());
             group.minimum = unsigned(vertices.size());
@@ -433,7 +437,8 @@ class MatrixPalette
                     return false;
             }
             for (unsigned i = 1; i < Slots; ++i)
-                if (FAILED(device->GetTransform(D3DTS_WORLDMATRIX(i), &saved.transforms[i - 1])))
+                if ((matrixSlots_ & (1u << i)) &&
+                    FAILED(device->GetTransform(D3DTS_WORLDMATRIX(i), &saved.transforms[i - 1])))
                     return false;
 
             {
@@ -441,6 +446,8 @@ class MatrixPalette
                     return false;
                 for (unsigned stage = 0; stage < TextureSlots; ++stage)
                 {
+                    if (!(textureSlots_ & (1u << stage)))
+                        continue;
                     auto& t = saved.textures[stage];
                     if (FAILED(device->GetTexture(stage, &t.texture)))
                         return false;
@@ -503,7 +510,8 @@ class MatrixPalette
             use(device->SetPixelShader(saved.pixelShader));
             bind(0, lastTexture_);
             for (unsigned stage = 1; stage < TextureSlots; ++stage)
-                bind(stage, saved.textures[stage]);
+                if (textureSlots_ & (1u << stage))
+                    bind(stage, saved.textures[stage]);
         }
         use(device->SetRenderState(D3DRS_INDEXEDVERTEXBLENDENABLE, saved.indexed));
         use(device->SetRenderState(D3DRS_VERTEXBLEND, saved.blend));
@@ -515,7 +523,8 @@ class MatrixPalette
             use(device->SetStreamSource(i, s.buffer, s.offset, s.stride));
         }
         for (unsigned i = 1; i < Slots; ++i)
-            use(device->SetTransform(D3DTS_WORLDMATRIX(i), &saved.transforms[i - 1]));
+            if (matrixSlots_ & (1u << i))
+                use(device->SetTransform(D3DTS_WORLDMATRIX(i), &saved.transforms[i - 1]));
         use(device->SetTransform(D3DTS_WORLD, &lastWorld_));
         for (const auto& cmd : finalBindings_)
             use(cmd.run(device, cmd.data));

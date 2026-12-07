@@ -23,7 +23,7 @@ namespace route = world_packets::device_route;
 
 constexpr std::uintptr_t kDevice = 0xC97C28;
 constexpr std::uintptr_t kParameters = 0xC9C040;
-constexpr std::uintptr_t kCreateDeviceFlags = 0x7F671B;
+constexpr std::uintptr_t kCreateDeviceFlags = 0x7F676B;
 constexpr std::uintptr_t kShowRaster = 0x7F99B0;
 constexpr std::uintptr_t kShutdown = 0x53C900;
 constexpr std::uintptr_t kRestart = 0x53C550;
@@ -376,19 +376,6 @@ BOOL ShowRaster(const ShowHook& hook, void* raster, int display, char flags) noe
     return result;
 }
 
-bool WindowedRequested() noexcept
-{
-    if (Game<D3DPRESENT_PARAMETERS>(kParameters).Windowed)
-        return true;
-    const auto module = GetModuleHandleW(L"III.VC.SA.WindowedMode.asi");
-    wchar_t ini[MAX_PATH]{};
-    const auto length = module ? GetModuleFileNameW(module, ini, MAX_PATH) : 0;
-    if (!length || length >= MAX_PATH || length < 4 || _wcsicmp(ini + length - 4, L".asi"))
-        return false;
-    std::wmemcpy(ini + length - 4, L".ini", 5);
-    return GetPrivateProfileIntW(L"MAIN", L"WindowMode", 0, ini) != 0;
-}
-
 void DrainBeforeShutdown(const LifecycleHook& hook)
 {
     if (GetCurrentThreadId() == queue.owner.load(std::memory_order_relaxed))
@@ -401,8 +388,11 @@ void DrainBeforeShutdown(const LifecycleHook& hook)
 
 void SetCreateFlags(const kthook::kthook_naked& hook)
 {
+    const auto& settings = Game<D3DPRESENT_PARAMETERS>(kParameters);
+    if (!settings.Windowed || settings.SwapEffect != D3DSWAPEFFECT_DISCARD)
+        return;
     backendModule = SystemD3D9();
-    if (!backendModule || !WindowedRequested())
+    if (!backendModule)
         return;
     if (!showInstalled)
     {
@@ -439,11 +429,33 @@ void SetCreateFlags(const kthook::kthook_naked& hook)
 }
 } // namespace
 
+bool PrepareModeChange() noexcept
+{
+    const auto owner = queue.owner.load(std::memory_order_relaxed);
+    if (!owner)
+        return true;
+    if (owner != GetCurrentThreadId() || queue.showing || queue.waiting)
+        return false;
+    if (queue.pending && WaitForSingleObject(queue.finished, 0) != WAIT_OBJECT_0)
+        return false;
+    Drain();
+    return true;
+}
+
 void Install() noexcept
 {
     const auto* game = reinterpret_cast<const void*>(0x400000);
-    constexpr unsigned char create[] = {0x8B, 0x0D, 0x50, 0x7C, 0xC9, 0x00, 0x3B, 0xCD};
-    const auto* factory = reinterpret_cast<const void*>(kCreateDeviceFlags);
+    // Inspect the final arguments just before RenderWare pushes the creation flags.
+    // The device is also checked again before threaded presentation is enabled.
+    constexpr unsigned char create[]{
+        0x68, 0x40, 0xC0, 0xC9, 0x00,                   // push &presentationParameters
+        0x50,                                           // push eax (creation flags)
+        0xA1, 0x1C, 0x7C, 0xC9, 0x00, 0x8B, 0x11, 0x50,
+        0xA1, 0x28, 0x24, 0x8E, 0x00, 0x50,
+        0xA1, 0x24, 0x7C, 0xC9, 0x00, 0x50, 0x51,
+        0xFF, 0x52, 0x40                                // IDirect3D9::CreateDevice
+    };
+    const auto* factory = reinterpret_cast<const void*>(kCreateDeviceFlags - 5);
     if (route::Region(factory, sizeof(create), true) != game || std::memcmp(factory, create, sizeof(create)))
         return;
     try

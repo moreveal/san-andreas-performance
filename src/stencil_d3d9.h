@@ -31,7 +31,7 @@ class VolumeRasterState
     // The native Im3D node supplies untextured, opaque diffuse alpha on stage 0.
     void EnableForOpaqueVolumes() noexcept
     {
-        if (!HasFixedFunctionInputs())
+        if (!(fixedFunction_ = HasFixedFunctionInputs()))
             return;
 
         DWORD function{}, reference{};
@@ -47,6 +47,12 @@ class VolumeRasterState
             HasStandardColorTarget() &&
             SUCCEEDED(device_.GetRenderState(D3DRS_COLORWRITEENABLE, &colorMask_)) && colorMask_ != 0)
             restoreColor_ = SUCCEEDED(device_.SetRenderState(D3DRS_COLORWRITEENABLE, 0));
+    }
+
+    bool PositionOnly() const noexcept
+    {
+        return fixedFunction_ && (restoreAlpha_ || Reads(D3DRS_ALPHATESTENABLE, FALSE)) &&
+               (restoreColor_ || Reads(D3DRS_COLORWRITEENABLE, 0));
     }
 
   private:
@@ -100,6 +106,7 @@ class VolumeRasterState
     IDirect3DDevice9& device_;
     DWORD colorMask_{};
     bool restoreAlpha_{};
+    bool fixedFunction_{};
     bool restoreColor_{};
 };
 

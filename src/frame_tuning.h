@@ -1,0 +1,181 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+
+namespace frame_tuning
+{
+enum class Pass : unsigned
+{
+    World,
+    Lod,
+    Alpha,
+    Grass,
+    Stencil,
+    WorldEarly,
+    LodEarly,
+    AlphaEarly,
+    StencilPacked,
+    Count
+};
+
+// One trial at a time. Measure complete frames so time queued on the GPU and
+// work done before submission both count towards the decision.
+class Selector
+{
+    static constexpr unsigned passes = static_cast<unsigned>(Pass::Count);
+    static constexpr unsigned warmup = 12, samples = 32;
+    struct Choice
+    {
+        double retryAt = 0;
+        bool enabled = false;
+        bool measured = false;
+    };
+    struct Block
+    {
+        double median, tail;
+    };
+
+  public:
+    Selector() noexcept
+    {
+        for (auto& tier : choices_)
+            tier[static_cast<unsigned>(Pass::Stencil)].enabled = true;
+    }
+
+    bool Use(Pass pass) noexcept
+    {
+        const auto p = static_cast<unsigned>(pass);
+        seen_ |= 1u << p;
+        const auto parent = Parent(p);
+        if (p != parent && active_ == parent)
+            return false;
+        if (active_ == p)
+            return phase_ == 1 || phase_ == 2;
+        const auto& current = choices_[tier_][p];
+        if (current.measured)
+            return current.enabled;
+        // A density boundary should not switch off a path that paid off in
+        // the neighboring tier while the new tier waits for its own trial.
+        return current.enabled || (tier_ > 0 && choices_[tier_ - 1][p].measured && choices_[tier_ - 1][p].enabled) ||
+               (tier_ + 1 < choices_.size() && choices_[tier_ + 1][p].measured && choices_[tier_ + 1][p].enabled);
+    }
+
+    void FinishFrame(double ms, unsigned entities) noexcept
+    {
+        const auto seen = seen_;
+        seen_ = 0;
+        const auto lower = tier_ == 0 ? 176u : 144u;
+        const auto upper = tier_ < 2 ? 512u : 448u;
+        const auto tier = entities < lower ? 0u : entities < upper ? 1u : 2u;
+        if (!(ms > 0 && ms < 250))
+        {
+            if (active_ != passes && ms >= 250)
+            {
+                // A pause or a severe hitch makes the comparison inconclusive.
+                // Give the stock renderer time before attempting another trial.
+                choices_[tier_][active_].retryAt = clock_ + 10000;
+            }
+            active_ = passes;
+            tier_ = tier;
+            return;
+        }
+        clock_ += ms;
+        if (active_ != passes)
+        {
+            const auto drift = entities > initialCount_ ? entities - initialCount_ : initialCount_ - entities;
+            if (tier != tier_ || !(seen & (1u << active_)) || drift > (std::max)(12u, initialCount_ / 10))
+            {
+                choices_[tier_][active_].retryAt = clock_ + 1000;
+                active_ = passes;
+            }
+            else
+                Measure(ms);
+        }
+        tier_ = tier;
+        if (active_ != passes)
+            return;
+        for (unsigned i = 0; i < passes; ++i)
+        {
+            const auto p = (next_ + i) % passes;
+            if ((seen & (1u << p)) && choices_[tier_][p].retryAt <= clock_)
+            {
+                active_ = p;
+                next_ = (p + 1) % passes;
+                startedAt_ = clock_;
+                initialCount_ = entities;
+                step_ = phase_ = 0;
+                break;
+            }
+        }
+    }
+
+  private:
+    static unsigned Parent(unsigned pass) noexcept
+    {
+        switch (static_cast<Pass>(pass))
+        {
+        case Pass::WorldEarly:
+            return unsigned(Pass::World);
+        case Pass::LodEarly:
+            return unsigned(Pass::Lod);
+        case Pass::AlphaEarly:
+            return unsigned(Pass::Alpha);
+        case Pass::StencilPacked:
+            return unsigned(Pass::Stencil);
+        default:
+            return pass;
+        }
+    }
+
+    void Decide(bool enabled) noexcept
+    {
+        // A 20 FPS machine takes longer to collect the same number of frames.
+        // Scale the repeat interval so calibration stays a small part of play.
+        const double cooldown = (std::max)(60000.0, (clock_ - startedAt_) * 80);
+        choices_[tier_][active_] = {clock_ + cooldown, enabled, true};
+        active_ = passes;
+    }
+
+    static bool Wins(Block candidate, Block stock) noexcept
+    {
+        return candidate.median + (std::max)(0.03, stock.median * 0.03) < stock.median &&
+               candidate.tail <= stock.tail * 1.02;
+    }
+
+    void Measure(double ms) noexcept
+    {
+        if (++step_ <= warmup)
+            return;
+        times_[step_ - warmup - 1] = ms;
+
+        // Stop an expensive GPU trial early, after the submission queue has drained.
+        if (phase_ == 1 && step_ == warmup + 4 && std::all_of(times_.begin(), times_.begin() + 4, [&](double value) {
+                return value > blocks_[0].tail * 1.3;
+            }))
+        {
+            Decide(false);
+            return;
+        }
+        if (step_ != warmup + samples)
+            return;
+        std::sort(times_.begin(), times_.end());
+        blocks_[phase_] = {times_[samples / 2], times_[samples * 9 / 10]};
+        step_ = 0;
+        // A-B-B-A pairs each candidate block with a neighboring stock block.
+        // A steady change in scene cost favors opposite members of the two pairs.
+        if (++phase_ == 4)
+            Decide(Wins(blocks_[1], blocks_[0]) && Wins(blocks_[2], blocks_[3]));
+    }
+
+    std::array<std::array<Choice, passes>, 3> choices_{};
+    std::array<double, samples> times_{};
+    std::array<Block, 4> blocks_{};
+    double clock_ = 0, startedAt_ = 0;
+    unsigned tier_ = 0, active_ = passes, next_ = 0, seen_ = 0, initialCount_ = 0;
+    unsigned phase_ = 0, step_ = 0;
+};
+
+bool Use(Pass pass) noexcept;
+void BeginFrame() noexcept;
+} // namespace frame_tuning

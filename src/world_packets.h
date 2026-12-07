@@ -6,10 +6,13 @@
 
 namespace world_packets
 {
+struct ReplayInputs;
+using ReadReplayInputs = bool (*)(const void* const*, unsigned, world_layer::assets::Pass, ReplayInputs&);
 bool Install(HMODULE module, world_layer::assets::ResetObserver resetLayers) noexcept;
 bool Available(IDirect3DDevice9* device, device_route::Regions& memory) noexcept;
 void BeginFrame(unsigned frame) noexcept;
-void BeginRange(const void* const* entities, unsigned count, world_layer::assets::Pass pass,
-                bool allowBuild = true) noexcept;
+// True after the cached draws have started. The caller still updates resource usage.
+bool BeginRange(const void* const* entities, unsigned count, world_layer::assets::Pass pass,
+                ReadReplayInputs readInputs) noexcept;
 void EndRange() noexcept;
 } // namespace world_packets

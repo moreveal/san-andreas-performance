@@ -1,0 +1,78 @@
+#include "frame_tuning.h"
+#include "performance_mode.h"
+
+#include <windows.h>
+#include <d3d9.h>
+
+namespace frame_tuning
+{
+namespace
+{
+Selector selection;
+bool sampling = false;
+
+bool GameInForeground() noexcept
+{
+    static HWND lastWindow = nullptr;
+    static bool focused = false;
+    const auto window = GetForegroundWindow();
+    if (window != lastWindow)
+    {
+        DWORD owner = 0;
+        GetWindowThreadProcessId(window, &owner);
+        focused = owner == GetCurrentProcessId();
+        lastWindow = window;
+    }
+    return focused;
+}
+
+double TickMilliseconds() noexcept
+{
+    LARGE_INTEGER frequency{};
+    return QueryPerformanceFrequency(&frequency) && frequency.QuadPart ? 1000.0 / frequency.QuadPart : 0.0;
+}
+} // namespace
+
+void BeginFrame() noexcept
+{
+    static const double scale = TickMilliseconds();
+    static LARGE_INTEGER previous{};
+    static const void* previousDevice = nullptr;
+    static std::array<unsigned, 7> previousMode{};
+    const auto* device = *reinterpret_cast<void* const*>(0xC97C28);
+    const auto& settings = *reinterpret_cast<const D3DPRESENT_PARAMETERS*>(0xC9C040);
+    const std::array<unsigned, 7> mode{settings.BackBufferWidth,
+                                       settings.BackBufferHeight,
+                                       static_cast<unsigned>(settings.BackBufferFormat),
+                                       static_cast<unsigned>(settings.MultiSampleType),
+                                       settings.MultiSampleQuality,
+                                       static_cast<unsigned>(settings.Windowed),
+                                       settings.PresentationInterval};
+    LARGE_INTEGER now{};
+    const bool running =
+        performance::IsEnabled() && device && scale && GameInForeground() && QueryPerformanceCounter(&now);
+    if (device != previousDevice || mode != previousMode)
+    {
+        selection = Selector{};
+        sampling = false;
+    }
+    else if (!running && sampling)
+        selection.FinishFrame(0, 0);
+    if (running && sampling)
+    {
+        const auto nearby = *reinterpret_cast<const int*>(0xB76844);
+        const auto distant = *reinterpret_cast<const int*>(0xB76840);
+        const auto entities = nearby >= 0 && nearby <= 65535 && distant >= 0 && distant <= 65535 ? nearby + distant : 0;
+        selection.FinishFrame((now.QuadPart - previous.QuadPart) * scale, entities);
+    }
+    sampling = running;
+    previousDevice = device;
+    previousMode = mode;
+    previous = now;
+}
+
+bool Use(Pass pass) noexcept
+{
+    return sampling ? selection.Use(pass) : pass == Pass::Stencil;
+}
+} // namespace frame_tuning

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(SanAndreasPerformance VERSION 1.0 LANGUAGES C CXX RC)
+project(SanAndreasPerformance VERSION 1.1 LANGUAGES C CXX RC)
 
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "X86")
     message(FATAL_ERROR "Build with the MSVC x86 toolchain (Win32).")
@@ -65,6 +65,7 @@ add_library(SanAndreasPerformance MODULE
     src/collision.cpp
     src/collision_bounds.cpp
     src/contact_preparation.cpp
+    src/frame_tuning.cpp
     src/grass.cpp
     src/ped_scan.cpp
     src/performance_mode.cpp
@@ -74,6 +75,7 @@ add_library(SanAndreasPerformance MODULE
     src/samp_objects.cpp
     src/samp_text.cpp
     src/settings.cpp
+    src/static_shadow_slots.cpp
     src/stencil_render.cpp
     src/stencil_worker.cpp
     src/world_assets.cpp
@@ -97,9 +99,12 @@ if(BUILD_TESTING)
     add_executable(stencil_tests tests/stencil_tests.cpp)
     target_include_directories(stencil_tests PRIVATE src)
     add_test(NAME stencil_tests COMMAND stencil_tests)
+    add_executable(render_tuning_tests tests/render_tuning_tests.cpp)
+    target_include_directories(render_tuning_tests PRIVATE src)
+    add_test(NAME render_tuning_tests COMMAND render_tuning_tests)
 endif()
 
-foreach(target SanAndreasPerformance stencil_tests)
+foreach(target SanAndreasPerformance stencil_tests render_tuning_tests)
     if(TARGET ${target})
         target_compile_features(${target} PRIVATE cxx_std_17)
         target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)

@@ -68,6 +68,9 @@ struct Draw
 {
     int base;
     unsigned minimum, vertices, indexStart, triangles;
+    bool strip = false;
+
+    unsigned SourceIndices() const noexcept { return strip ? triangles + 2 : triangles * 3; }
 };
 
 struct Vertex
@@ -77,6 +80,19 @@ struct Vertex
     float u, v;
 };
 static_assert(sizeof(Vertex) == 24);
+
+// Expand backwards in the output buffer. Odd triangles keep their first
+// vertex and reverse the last two, including across degenerate connectors.
+inline void ExpandTriangleStrip(std::vector<std::uint16_t>& indices, unsigned triangles) noexcept
+{
+    for (auto i = triangles; i-- > 0;)
+    {
+        const auto a = indices[i], b = indices[i + 1], c = indices[i + 2];
+        indices[3 * i] = a;
+        indices[3 * i + 1] = (i & 1) ? c : b;
+        indices[3 * i + 2] = (i & 1) ? b : c;
+    }
+}
 
 class Mesh
 {
@@ -101,7 +117,7 @@ class Mesh
         const auto start = static_cast<std::uint64_t>(draw.indexStart) * indexBytes;
         if (start > (std::numeric_limits<unsigned>::max)())
             return false;
-        indices_ = mirror.Capture(indices, static_cast<unsigned>(start), draw.triangles * 3 * indexBytes);
+        indices_ = mirror.Capture(indices, static_cast<unsigned>(start), draw.SourceIndices() * indexBytes);
         if (!indices_)
             return false;
 
@@ -145,14 +161,17 @@ class Mesh
         if (!indexBytes_)
             return false;
         indices.resize(draw_.triangles * 3);
-        for (unsigned i = 0; i < indices.size(); ++i)
+        for (unsigned i = 0; i < draw_.SourceIndices(); ++i)
         {
             std::uint32_t index = 0;
             if (!indices_.Copy(i * indexBytes_, &index, indexBytes_) || index < draw_.minimum ||
-                index - draw_.minimum >= draw_.vertices)
+                index - draw_.minimum >= draw_.vertices ||
+                (draw_.strip && index == (indexBytes_ == 2 ? 0xFFFFu : 0xFFFFFFFFu)))
                 return false;
             indices[i] = static_cast<std::uint16_t>(index - draw_.minimum);
         }
+        if (draw_.strip)
+            ExpandTriangleStrip(indices, draw_.triangles);
         vertices.resize(draw_.vertices);
         for (unsigned i = 0; i < draw_.vertices; ++i)
         {

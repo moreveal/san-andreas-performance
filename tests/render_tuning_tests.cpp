@@ -1,0 +1,207 @@
+#include "frame_tuning.h"
+#include "world_packets/geometry_decode.h"
+#include "world_packets/early_replay.h"
+
+#include <cstdlib>
+#include <iostream>
+
+namespace
+{
+using frame_tuning::Pass;
+using frame_tuning::Selector;
+
+void Check(bool value, const char* message)
+{
+    if (!value)
+    {
+        std::cerr << message << '\n';
+        std::exit(1);
+    }
+}
+
+void TestSplitDecisions()
+{
+    Selector choice;
+    std::array<double, 4> queue{};
+    queue.fill(11);
+    for (unsigned i = 0; i < 800; ++i)
+    {
+        const bool world = choice.Use(Pass::World), grass = choice.Use(Pass::Grass);
+        const double elapsed = queue[i % queue.size()];
+        queue[i % queue.size()] = 11.0 - (world ? 3 : 0) + (grass ? 4 : 0);
+        choice.FinishFrame(elapsed, 530 + i % 8);
+    }
+    Check(choice.Use(Pass::World) && !choice.Use(Pass::Grass),
+          "CPU saving and GPU regression must be decided separately");
+
+    // Same GPU, different scene density. The dense scene's result cannot carry over.
+    for (unsigned i = 0; i < 400; ++i)
+    {
+        const bool world = choice.Use(Pass::World);
+        choice.FinishFrame(world ? 13 : 10, 80);
+    }
+    Check(!choice.Use(Pass::World), "A sparse scene can prefer stock rendering");
+
+    // After cooldown a formerly fast path can lose at the same density.
+    for (unsigned i = 0; i < 45000; ++i)
+    {
+        const bool world = choice.Use(Pass::World);
+        choice.FinishFrame(world ? 12 : 8, 530);
+    }
+    Check(!choice.Use(Pass::World), "Retry a previously successful choice");
+}
+
+void TestDependentTuning()
+{
+    Selector choice;
+    for (unsigned i = 0; i < 600; ++i)
+    {
+        const bool packets = choice.Use(Pass::World);
+        const bool early = choice.Use(Pass::WorldEarly);
+        choice.FinishFrame(10.0 - (packets ? 2.0 : 0) - (early ? 2.0 : 0), 540);
+    }
+    Check(choice.Use(Pass::World) && choice.Use(Pass::WorldEarly),
+          "Train early world reuse independently once packet submission wins");
+
+    Selector slow;
+    for (unsigned i = 0; i < 600; ++i)
+    {
+        const bool packets = slow.Use(Pass::Lod);
+        const bool early = slow.Use(Pass::LodEarly);
+        slow.FinishFrame(10.0 - (packets ? 2.0 : 0) + (early ? 3.0 : 0), 540);
+    }
+    Check(slow.Use(Pass::Lod) && !slow.Use(Pass::LodEarly),
+          "Reject early reuse and retain packet submission when early reuse costs more");
+
+    Selector combined;
+    for (unsigned i = 0; i < 600; ++i)
+    {
+        const bool packets = combined.Use(Pass::World);
+        const bool early = combined.Use(Pass::WorldEarly);
+        combined.FinishFrame(early ? 6.0 : packets ? 12.0 : 10.0, 540);
+    }
+    Check(!combined.Use(Pass::World) && combined.Use(Pass::WorldEarly),
+          "Try early reuse even when ordinary packet submission loses");
+}
+
+void TestEarlyReplayState()
+{
+    using world_packets::RenderWareState;
+    std::array<std::byte, 0x10000> low{};
+    std::array<std::byte, 0x10000> high{};
+    const auto address = [&](std::uintptr_t at) {
+        return at < 0xC90000 ? low.data() + (at - 0x8E0000) : high.data() + (at - 0xC90000);
+    };
+    const std::uint32_t pending = 1;
+    std::memcpy(address(0xC9A5EC), &pending, sizeof(pending));
+    *address(0xC98B40) = std::byte{136}; // Clipping
+    RenderWareState before, captured, actual;
+    Check(before.Read(address), "Capture incoming RenderWare state");
+    *address(0xC98B44) = std::byte{99};
+    Check(actual.Read(address) && before == actual, "Ignore stale entries after the active state queue");
+    *address(0xC98070) = std::byte{16};
+    *address(0xC98B40) = std::byte{22}; // Z-write
+    Check(captured.Read(address) && !(before == captured), "Detect transform and pending state changes");
+
+    before.Restore(address);
+    Check(actual.Read(address) && before == actual, "Restore entry state before the next replay");
+    const auto commit = [&] { captured.Restore(address); };
+    Check(!world_packets::SubmitEarlyReplay([](bool&) {}, commit) && actual.Read(address) && before == actual,
+          "Failure before submission leaves stock state intact");
+    Check(world_packets::SubmitEarlyReplay([](bool& started) { started = true; }, commit) && actual.Read(address) &&
+              captured == actual,
+          "A submitted packet leaves the original post-pass state without running the stock range");
+
+    std::memset(address(0xC9A5F0), 0xff, sizeof(unsigned));
+    Check(!actual.Read(address), "Reject malformed state queue counts");
+
+    world_packets::ReplayInputs input, saved;
+    input.words = saved.words = {1, 2, 3};
+    input.draws = saved.draws = 32;
+    Check(input == saved, "Camera position is independent of a matching range key");
+    input.words.back() ^= 1;
+    Check(!(input == saved), "A changed clipping decision invalidates the range key");
+}
+
+void TestNoisyFrames()
+{
+    for (unsigned scenario = 0; scenario < 3; ++scenario)
+    {
+        Selector choice;
+        for (unsigned i = 0; i < 195; ++i)
+        {
+            const bool use = choice.Use(Pass::Alpha);
+            double ms = 10;
+            if (scenario == 0 && use)
+                ms = i % 5 ? 8 : 19;
+            if (scenario == 1)
+                ms = 8 + i * 0.025;
+            if (scenario == 2 && use)
+                ms = 9.9;
+            choice.FinishFrame(ms, 250);
+        }
+        Check(!choice.Use(Pass::Alpha), "Reject a tail regression, scene drift or a marginal difference");
+    }
+
+    Selector interrupted;
+    for (unsigned i = 0; i < 230; ++i)
+    {
+        const bool use = interrupted.Use(Pass::World);
+        interrupted.FinishFrame(i % 67 == 66 ? 1200 : use ? 6 : 10, 310);
+    }
+    interrupted.FinishFrame(0, 310);
+    Check(!interrupted.Use(Pass::World), "Pauses must discard incomplete comparisons");
+}
+
+template <typename T, std::size_t N>
+void Upload(world_buffer::Mirror& mirror, std::array<T, N>& data)
+{
+    mirror.Create(data.data(), sizeof(data));
+    auto lock = mirror.BeginLock(data.data(), 0, sizeof(data), false, false);
+    mirror.CompleteLock(data.data(), lock, true, data.data());
+    auto unlock = mirror.CopyBeforeUnlock(data.data());
+    mirror.CompleteUnlock(data.data(), unlock, true);
+}
+
+template <typename Index>
+void TestDecode(D3DFORMAT format)
+{
+    using namespace world_buffer;
+    Mirror mirror;
+    std::array<Vertex, 6> vertices{};
+    for (unsigned i = 0; i < vertices.size(); ++i)
+        vertices[i].color = 0xabcdef00u + i;
+    std::array<Index, 8> input{99, 1, 2, 3, 3, 4, 5, 5};
+    Upload(mirror, vertices);
+    Upload(mirror, input);
+    Layout layout;
+    layout.attributes = {{{0, 0, 12}, {0, 12, 4}, {0, 16, 8}}};
+    const std::array<Stream, 2> streams{{{vertices.data(), 0, sizeof(Vertex)}, {}}};
+    Mesh mesh;
+    std::vector<Vertex> decoded;
+    std::vector<std::uint16_t> indices;
+    const auto checkDraw = [&](Draw draw) {
+        return mesh.Capture(mirror, streams, layout, input.data(), format, draw) && mesh.Decode(decoded, indices);
+    };
+    Check(checkDraw({0, 1, 5, 1, 5, true}), "Capture exactly N+2 source indices with a nonzero base and offset");
+    Check(indices == std::vector<std::uint16_t>{0, 1, 2, 1, 2, 2, 2, 2, 3, 2, 4, 3, 3, 4, 4},
+          "Preserve winding across degenerate connectors");
+    Check(decoded.size() == 5 && decoded[0].color == vertices[1].color, "Preserve vertex attributes");
+    Check(checkDraw({0, 1, 5, 1, 2, false}) && indices == std::vector<std::uint16_t>{0, 1, 2, 2, 3, 4},
+          "Triangle lists remain in order");
+    Check(!checkDraw({0, 1, 5, 2, 5, true}), "Reject an out-of-bounds strip");
+    input[4] = (std::numeric_limits<Index>::max)();
+    Upload(mirror, input);
+    Check(!checkDraw({0, 1, 5, 1, 5, true}), "Unsupported strip restart indices must fall back");
+}
+} // namespace
+
+int main()
+{
+    TestSplitDecisions();
+    TestDependentTuning();
+    TestEarlyReplayState();
+    TestNoisyFrames();
+    TestDecode<std::uint16_t>(D3DFMT_INDEX16);
+    TestDecode<std::uint32_t>(D3DFMT_INDEX32);
+}

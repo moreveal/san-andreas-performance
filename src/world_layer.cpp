@@ -1,8 +1,10 @@
 #include "world_layer.h"
 #include "world_assets.h"
 #include "world_packets.h"
+#include "world_packets/early_replay.h"
 #include "world_packets/device_route.h"
 #include "performance_mode.h"
+#include "frame_tuning.h"
 
 #include <windows.h>
 #include <d3d9.h>
@@ -134,12 +136,29 @@ bool Matches(const Region& region, Regions& memory) noexcept
     return hash == region.fingerprint;
 }
 
+constexpr std::uintptr_t visibleLoad = 0x553B00;
+void* const* visibleList = nullptr;
+
+void* const* ReadVisibleList(Regions& memory, unsigned count) noexcept
+{
+    // Limit adjusters can move the array while keeping the native indexed load.
+    const unsigned char opcode[]{0x8B, 0x34, 0xBD};
+    const auto* code = ReadCode({visibleLoad, 7, 0}, memory);
+    if (!code || std::memcmp(code, opcode, sizeof(opcode)) != 0 || !count || count > kMaxVisible)
+        return nullptr;
+    void* const* list;
+    std::memcpy(&list, code + sizeof(opcode), sizeof(list));
+    if (reinterpret_cast<std::uintptr_t>(list) % alignof(void*) || !memory.Find(list, count * sizeof(void*)))
+        return nullptr;
+    return list;
+}
+
 bool StockLoop(Pass pass, Regions& memory) noexcept
 {
     if (pass == Pass::Lod)
         return Matches({kLoop + 6, 0x1D, 0x98512AD4CEC46387ull}, memory);
     return Matches({0x553AE5, 0x11, 0x6845CE774FE02FB7ull}, memory) &&
-           Matches({0x553B00, 0x07, 0x803B3373E928D18Aull}, memory) &&
+           ReadVisibleList(memory, 1) &&
            Matches({0x553B0E, 0x15A, 0x34B4492F85F2E87Dull}, memory);
 }
 
@@ -436,7 +455,7 @@ bool KnownBuildingPipeline() noexcept
 }
 constexpr std::uintptr_t kMappedObjectVtable = 0x866F60;
 
-bool SupportsObjectPackets(Regions& memory) noexcept
+bool SupportsObjectPackets(Regions& memory, bool requireNativeRender = false) noexcept
 {
     constexpr std::uintptr_t entry = 0x59F180;
     constexpr std::uintptr_t tail = 0x59F1ED;
@@ -454,6 +473,8 @@ bool SupportsObjectPackets(Regions& memory) noexcept
     const auto destination = tail + 5 + Game<std::uint32_t>(tail + 1);
     const bool stock = Matches({entry, 0x6D, 0xBDAEB5A573148AB6ull}, memory) &&
                        Matches({0x59F1F2, 0x02, 0x09578D07B5E507A6ull}, memory);
+    if (requireNativeRender)
+        return stock && destination == 0x534310 && methods[0] == entry;
     if (!stock || destination != 0x534310)
     {
         const auto* engine = Game<const void*>(0xC97B24);
@@ -474,7 +495,8 @@ bool SupportsObjectPackets(Regions& memory) noexcept
     return methods[0] == 0x59F180 || world_packets::device_route::KnownMappingRender(methods[0], memory);
 }
 
-bool ReadObject(const void* entity, Item& item, Pass pass, bool objectPackets = false) noexcept
+bool ReadObject(const void* entity, Item& item, Pass pass, bool objectPackets = false,
+                bool dummyPackets = false, bool allowFade = false) noexcept
 {
     constexpr std::array<std::uintptr_t, 3> virtuals{0x534310, 0x553dc0, 0x553370};
     if (Game<std::array<std::uintptr_t, 3>>(0x858610) != virtuals)
@@ -492,10 +514,15 @@ bool ReadObject(const void* entity, Item& item, Pass pass, bool objectPackets = 
             ((flags & 0x80) && Field<unsigned char>(entity, 0x13C) == 3 && Field<short>(entity, 0x14A) != -1))
             return false;
     }
+    else if (dummyPackets && type == 5 && vtable == 0x866E78)
+    {
+        if (Game<std::array<std::uintptr_t, 3>>(vtable + 0x48) != virtuals)
+            return false;
+    }
     else if (type != 1 || vtable != 0x8585C8)
         return false;
     const auto flags = Field<unsigned>(entity, 0x1C);
-    if (flags & 0x1100C000)
+    if (flags & (allowFade ? 0x11004000u : 0x1100C000u))
         return false;
     const auto* engine = Game<const void*>(0xC97B24);
     if (!(flags & 0x08000000) && (!engine || Field<std::uintptr_t>(engine, 0x20) != 0x7FE420))
@@ -996,7 +1023,7 @@ class Renderer
   private:
     void* const* List() const noexcept
     {
-        return Game<void* [kMaxVisible]>(pass_ == Pass::Lod ? 0xB748F8 : 0xB75898);
+        return pass_ == Pass::Lod ? Game<void* [kMaxVisible]>(0xB748F8) : visibleList;
     }
 
     void InvalidateSpans() noexcept
@@ -1221,6 +1248,157 @@ Renderer* Prepare(Pass pass, int count) noexcept
 
 unsigned visibleSlot = 0;
 
+// Early playback covers the native rigid-building pipeline and its cache
+// writes. A substituted function can still use ordinary recorded playback.
+constexpr Region earlyReplayCode[]{
+    {0x756D90, 0x51, 0x43CC7964DB692D99ull}, // clipping
+    {0x7FA520, 0x140, 0x9ED82584F6D7D1AEull}, // world transform
+    {0x7FA090, 0x12A, 0x23BDC705B552EB61ull}, // vertex streams
+    {0x7FC4D0, 0x5E8, 0x016E2707405B4C81ull}, // surface properties
+    {0x7FE0A0, 0xEB, 0xC3A8DD042342F026ull}, // vertex alpha
+    {0x7FA1C0, 0x24, 0xD566E9072A1FDB5Eull}, // index buffer
+    {0x7F9F70, 0x38, 0x2C2AE2ED8DF54DE7ull}, // declaration
+    {0x7F9FF0, 0x33, 0xED60596278DF7EEFull}, // pixel shader
+    {0x7F9FB0, 0x33, 0x595850FF8C087CCFull}, // vertex shader
+    {0x7FC2D0, 0x43, 0x3D7608E28E90AB3Bull}, // render-state setter
+    {0x7F0990, 0x1F, 0x4622BEB3E5827105ull}, // frame LTM
+    {0x749330, 0x147, 0xE138E3A5A8E6D6A8ull}, // world sphere
+    {0x7FAD30, 0x52, 0x14E944DC1F8F9755ull}, // sphere vs frustum
+    {0x5DA640, 0x52, 0x297038EC71683EBDull}, // unlit draw
+    {0x7FDCD0, 0x177, 0xF1AFA971C427D6F8ull}, // raster binding
+    {0x7FC320, 0x12, 0xBEFE0211BE489A71ull}, // render-state getter
+    {0x7FA320, 0x32, 0xF3D92B462B322519ull}, // indexed draw
+    {0x7FC340, 0x5A, 0x337F4B1138807123ull}, // texture-stage setter
+    {0x805710, 0x9F, 0x637FF8574BE62CD6ull}, // pipeline runner
+    {0x757400, 0x1EB, 0x6B12641522978CE5ull}, // atomic lighting
+    {0x553DC0, 0x45, 0x0A176C8188CBEAABull}, // entity lighting
+    {0x553370, 0x1A, 0xFE779D6890A46457ull}, // remove entity lighting
+    {0x49CCE0, 0x4A, 0x6139D2C2BD3A79C2ull}, // tag check
+    {0x7034F0, 0x21, 0xA64DBC69696F200Eull}, // vision effects
+    {0x756600, 0x10C, 0x1929958174BBB66Eull}, // enable lights
+    {0x7F0340, 0x17, 0x8BA44A77E95BBA18ull}, // dirty frame
+    {0x4096D0, 0x05, 0xDEEEA17B881D9356ull}, // streaming LRU thunk, 1.0 US
+    {0x156D750, 0x4B, 0xA12CA99E11AE6DD0ull}, // streaming LRU and its last-used link
+};
+
+bool EarlyReplayCodeIntact() noexcept
+{
+    Regions memory;
+    return std::all_of(std::begin(earlyReplayCode), std::end(earlyReplayCode),
+                       [&](const auto& code) { return Matches(code, memory); });
+}
+
+bool AppendWorldLights(const void* engine, std::vector<std::uint32_t>& words)
+{
+    if (Game<unsigned>(0xC926CC) || Game<unsigned>(0xC926D8))
+        return false;
+    const auto* world = Field<const std::byte*>(engine, 4);
+    words.push_back(Address(world));
+    if (!world)
+        return true;
+
+    const auto* end = world + 0x3C;
+    auto* link = Field<const std::byte*>(end, 0);
+    unsigned count = 0;
+    for (; link != end; link = Field<const std::byte*>(link, 0))
+    {
+        if (!link || ++count > 32)
+            return false;
+        const auto* light = link - 0x34;
+        // This geometry has no normals. The native callback ignores
+        // directional lights and only accumulates these RGB values.
+        if ((Field<unsigned char>(light, 2) & 1) && Field<unsigned char>(light, 1) != 1)
+        {
+            words.push_back(Address(light));
+            for (unsigned channel = 0; channel < 3; ++channel)
+                words.push_back(Field<std::uint32_t>(light, 0x18 + channel * 4));
+        }
+    }
+    return true;
+}
+
+bool ReadEarlyReplayInputs(const void* const* entities, unsigned count, Pass pass, world_packets::ReplayInputs& input)
+{
+    const auto* engine = Game<const void*>(0xC97B24);
+    const auto* heap = Game<const void*>(0xC9A6B0);
+    const auto* pipeline = Game<const void*>(0xC02C1C);
+    if (!engine || !heap || !pipeline || Field<unsigned>(heap, 0x18) || Field<unsigned>(pipeline, 0x10) ||
+        Field<std::uintptr_t>(engine, 0x20) != 0x7FE420 || Game<const void*>(0xC9BC40))
+        return false;
+    const auto* camera = Field<const void*>(engine, 0);
+    if (!camera)
+        return false;
+
+    auto& words = input.words;
+    words.clear();
+    input.draws = 0;
+    words.push_back(_mm_getcsr() & ~0x3fu);
+    unsigned short x87;
+    __asm fnstcw x87
+    words.push_back(x87);
+    words.push_back(Address(engine));
+    words.push_back(Address(pipeline));
+    const auto* node = Field<const void*>(pipeline, 8);
+    const auto* callbacks = Field<const std::uintptr_t*>(node, 0x14);
+    words.push_back(callbacks[2]);
+    words.push_back(Game<unsigned>(0xB4E9E0));
+    words.push_back(Game<unsigned>(0xC9A5E8));
+    words.push_back(Game<unsigned>(0x8D12C4));
+    if (pass == Pass::Alpha)
+        words.push_back(Game<int>(0xB72914));
+    const auto lightCount = words.size();
+    words.push_back(0);
+    if (!AppendWorldLights(engine, words))
+        return false;
+    words[lightCount] = static_cast<unsigned>(words.size() - lightCount - 1);
+
+    using InsideFrustum = int(__cdecl*)(const void*, const void*);
+    constexpr auto FrustumTest = 0x7FAD30;
+    Regions memory;
+    const bool nativeObject = SupportsObjectPackets(memory, true);
+    for (unsigned i = 0; i < count; ++i)
+    {
+        Item item;
+        if (!ReadObject(entities[i], item, pass, nativeObject, true) || Field<unsigned>(item.entity, 0x1C) & 0x2000 ||
+            Field<unsigned char>(item.atomic, 3) & 1 || Field<unsigned char>(item.atomic, 0x4C) & 2 ||
+            Field<int>(item.geometry, 0x14) <= 0)
+            return false;
+        if (input.draws + item.entry->meshCount > 512)
+            return false;
+
+        words.insert(words.end(), {Address(item.entity), Address(item.atomic), Address(item.geometry),
+                                  Address(item.entry), Address(item.frame), item.culling,
+                                  Field<unsigned>(item.geometry, 8), item.entry->meshCount});
+        if (pass == Pass::Alpha)
+        {
+            const auto model = Field<unsigned short>(item.entity, 0x22);
+            const auto* info = Game<void*>(0xA9B0C8 + model * sizeof(void*));
+            words.push_back(Field<unsigned short>(info, 0x12));
+        }
+        words.insert(words.end(), item.matrix.begin(), item.matrix.end());
+        const auto* sphere = static_cast<const std::byte*>(item.atomic) + 0x2C;
+        words.push_back(reinterpret_cast<InsideFrustum>(FrustumTest)(camera, sphere) != 0);
+        if (!DescribeDraws(item, true, [&](const DrawStamp& draw, const void*, IDirect3DTexture9*) {
+                words.insert(words.end(), draw.fields.begin(), draw.fields.end());
+                return true;
+            }, pass == Pass::Alpha))
+            return false;
+        input.draws += item.entry->meshCount;
+    }
+    return true;
+}
+
+void TouchEarlyReplayResources(const void* const* entities, unsigned count) noexcept
+{
+    using MarkStreamed = void(__cdecl*)(const void*);
+    for (unsigned i = 0; i < count; ++i)
+    {
+        const auto* entity = entities[i];
+        TouchResource(Field<void*>(entity, 0x18));
+        reinterpret_cast<MarkStreamed>(0x4096D0)(Field<const void*>(entity, 0x28));
+    }
+}
+
 struct PacketRanges
 {
     struct Range
@@ -1229,13 +1407,14 @@ struct PacketRanges
     };
     std::array<Range, 16> ranges{};
     unsigned count = 0, slot = 0;
+    bool earlyReplay = false;
 
     unsigned Next() const noexcept
     {
         return slot < count ? ranges[slot].begin : kNoVisibleSpan;
     }
 
-    bool Prepare(Pass pass, int total) noexcept
+    bool Prepare(Pass pass, int total, bool tryEarly) noexcept
     {
         count = slot = 0;
         auto* device = Game<IDirect3DDevice9*>(0xC97C28);
@@ -1252,7 +1431,7 @@ struct PacketRanges
         for (unsigned i = 0; i < size; ++i)
         {
             Item item;
-            if (!ReadObject(list[i], item, pass, objectPackets) || item.entry->primitive != D3DPT_TRIANGLELIST ||
+            if (!ReadObject(list[i], item, pass, objectPackets, true) ||
                 !DescribeDraws(item, true, [](const DrawStamp&, const void*, IDirect3DTexture9*) { return true; }))
             {
                 Add(begin, i, draws);
@@ -1271,12 +1450,13 @@ struct PacketRanges
             }
         }
         Add(begin, size, draws);
+        earlyReplay = count && tryEarly && EarlyReplayCodeIntact();
         return count != 0;
     }
 
     static void* const* List(Pass pass) noexcept
     {
-        return Game<void* [kMaxVisible]>(pass == Pass::Lod ? 0xB748F8 : 0xB75898);
+        return pass == Pass::Lod ? Game<void* [kMaxVisible]>(0xB748F8) : visibleList;
     }
 
     void Add(unsigned begin, unsigned end, unsigned draws) noexcept
@@ -1289,9 +1469,15 @@ struct PacketRanges
     {
         const auto range = ranges[slot++];
         auto* const* list = List(pass);
-        world_packets::BeginRange(list + range.begin, range.end - range.begin, pass);
-        RenderStock(list, range.begin, range.end);
-        world_packets::EndRange();
+        auto* const* entities = list + range.begin;
+        const auto size = range.end - range.begin;
+        if (world_packets::BeginRange(entities, size, pass, earlyReplay ? &ReadEarlyReplayInputs : nullptr))
+            TouchEarlyReplayResources(entities, size);
+        else
+        {
+            RenderStock(list, range.begin, range.end);
+            world_packets::EndRange();
+        }
         return range.end;
     }
 };
@@ -1299,7 +1485,7 @@ struct PacketRanges
 PacketRanges visiblePackets, lodPackets;
 bool useVisiblePackets = false;
 
-unsigned __cdecl RenderVisible(unsigned index, const void* loopFrame) noexcept
+unsigned __cdecl RenderVisible(unsigned index, const void* loopFrame, const void* currentEntity) noexcept
 {
     const auto count = Game<int>(0xB76844);
     if (index == 0)
@@ -1307,7 +1493,17 @@ unsigned __cdecl RenderVisible(unsigned index, const void* loopFrame) noexcept
         visibleSlot = 0;
         visibleLoopFrame = loopFrame;
         nextVisibleSpan = kNoVisibleSpan;
-        useVisiblePackets = visiblePackets.Prepare(Pass::Visible, count);
+        if (count < 16 || count > static_cast<int>(kMaxVisible))
+            return index;
+        const bool packets = frame_tuning::Use(frame_tuning::Pass::World);
+        const bool early = frame_tuning::Use(frame_tuning::Pass::WorldEarly);
+        if (!packets && !early)
+            return index;
+        Regions memory;
+        visibleList = ReadVisibleList(memory, static_cast<unsigned>(count));
+        if (!visibleList || visibleList[0] != currentEntity)
+            return index;
+        useVisiblePackets = visiblePackets.Prepare(Pass::Visible, count, early);
         if (useVisiblePackets)
         {
             nextVisibleSpan = visiblePackets.Next();
@@ -1325,7 +1521,9 @@ unsigned __cdecl RenderVisible(unsigned index, const void* loopFrame) noexcept
     if (visibleLoopFrame != loopFrame || index != nextVisibleSpan)
         return index;
 
-    if (count < 0 || count > static_cast<int>(kMaxVisible))
+    Regions memory;
+    if (count <= 0 || index >= static_cast<unsigned>(count) ||
+        ReadVisibleList(memory, static_cast<unsigned>(count)) != visibleList || visibleList[index] != currentEntity)
     {
         nextVisibleSpan = kNoVisibleSpan;
         return index;
@@ -1358,10 +1556,11 @@ __declspec(naked) void HookVisible()
         jne stock
     attempt:
         mov eax, esp
+        push esi
         push eax
         push edi
         call RenderVisible
-        add esp, 8
+        add esp, 12
         cmp eax, edi
         je stock
         mov edi, eax
@@ -1379,7 +1578,13 @@ bool __cdecl RenderLods() noexcept
     if (!performance::IsEnabled())
         return false;
     const auto count = Game<int>(0xB76840);
-    if (lodPackets.Prepare(Pass::Lod, count))
+    if (count < 16 || count > static_cast<int>(kMaxVisible))
+        return false;
+    const bool packets = frame_tuning::Use(frame_tuning::Pass::Lod);
+    const bool early = frame_tuning::Use(frame_tuning::Pass::LodEarly);
+    if (!packets && !early)
+        return false;
+    if (lodPackets.Prepare(Pass::Lod, count, early))
     {
         unsigned cursor = 0;
         auto* const* list = PacketRanges::List(Pass::Lod);
@@ -1410,13 +1615,15 @@ bool AlphaRangeItem(const AlphaLink& link, unsigned& draws, bool objectPackets) 
 {
     Item item;
     if (reinterpret_cast<std::uintptr_t>(link.draw) != 0x732B40 ||
-        !ReadObject(link.entity, item, Pass::Alpha, objectPackets) || item.entry->primitive != D3DPT_TRIANGLELIST ||
+        !ReadObject(link.entity, item, Pass::Alpha, objectPackets, true, true) ||
         !DescribeDraws(item, true, [](const DrawStamp&, const void*, IDirect3DTexture9*) { return true; }, true))
         return false;
     draws += item.entry->meshCount;
     return true;
 }
 
+constexpr unsigned kAlphaMinEntities = 8;
+constexpr unsigned kAlphaMinDraws = 16;
 constexpr unsigned kAlphaWindowMinimum = 64;
 constexpr unsigned kAlphaWindowLimit = 88;
 constexpr unsigned kAlphaWindows = kMaxVisible / kAlphaWindowMinimum + 1;
@@ -1434,7 +1641,6 @@ struct AlphaPlan
 {
     std::array<AlphaWindow, kAlphaWindows> windows;
     unsigned count = 0;
-    bool changed = false;
 
     bool Prepare(const AlphaLink* first, const AlphaLink* head) noexcept
     {
@@ -1494,7 +1700,7 @@ struct AlphaPlan
             }
             window.end = next;
         }
-        if (total < 96)
+        if (total < kAlphaMinEntities)
         {
             previousCount = 0;
             return false;
@@ -1507,8 +1713,7 @@ struct AlphaPlan
                 std::any_of(previous.begin(), previous.begin() + previousCount, [&](const Signature& prior) {
                     return prior.count == window.count && prior.hash == window.hash;
                 });
-            changed |= !same;
-            window.stable = window.count >= 16 && same;
+            window.stable = window.count >= kAlphaMinEntities && same;
             anyStable |= window.stable;
         }
         for (unsigned i = 0; i < count; ++i)
@@ -1528,7 +1733,11 @@ bool __cdecl RenderAlphaPackets() noexcept
 {
     auto* const head = reinterpret_cast<const AlphaLink*>(0xC88120);
     auto* next = Game<const AlphaLink*>(0xC88140);
-    if (!alphaPacketsInstalled || !performance::IsEnabled())
+    if (!alphaPacketsInstalled || !performance::IsEnabled() || next == head)
+        return false;
+    const bool packets = frame_tuning::Use(frame_tuning::Pass::Alpha);
+    const bool early = frame_tuning::Use(frame_tuning::Pass::AlphaEarly);
+    if (!packets && !early)
         return false;
     AlphaPlan plan;
     if (!plan.Prepare(next, head))
@@ -1541,6 +1750,7 @@ bool __cdecl RenderAlphaPackets() noexcept
         return false;
 
     const auto objectPackets = SupportsObjectPackets(memory);
+    const bool earlyReplay = early && EarlyReplayCodeIntact();
     world_packets::BeginFrame(Game<unsigned>(0xB7CB4C));
     for (unsigned i = 0; i < plan.count && next != head; ++i)
     {
@@ -1573,9 +1783,17 @@ bool __cdecl RenderAlphaPackets() noexcept
                 --remaining;
                 continue;
             }
-            const bool packet = count >= 16 && draws >= 32;
-            if (packet)
-                world_packets::BeginRange(entities.data(), count, Pass::Alpha, !plan.changed);
+            const bool packet = count >= kAlphaMinEntities && draws >= kAlphaMinDraws;
+            if (packet && world_packets::BeginRange(entities.data(), count, Pass::Alpha,
+                                                   earlyReplay ? &ReadEarlyReplayInputs : nullptr))
+            {
+                // Every callback in this packet was the native alpha callback,
+                // and ReadEarlyReplayInputs excluded distance-based fades.
+                TouchEarlyReplayResources(entities.data(), count);
+                next = last;
+                remaining -= count;
+                continue;
+            }
             unsigned drawn = 0;
             while (drawn < count && next == links[drawn])
             {

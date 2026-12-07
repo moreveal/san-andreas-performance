@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "audio_runtime.h"
+#include "presentation.h"
 
 namespace performance
 {
@@ -13,17 +14,21 @@ alignas(4) volatile long enabled = 1;
 void PollShortcut() noexcept
 {
     static bool wasDown = false;
+    static bool toggleRequested = false;
     const bool down = GetAsyncKeyState(VK_F11) < 0;
     const bool pressed = down && !wasDown;
     wasDown = down;
-    if (!pressed || GetAsyncKeyState(VK_CONTROL) >= 0)
+    if (pressed && GetAsyncKeyState(VK_CONTROL) < 0)
+    {
+        DWORD pid = 0;
+        const HWND foreground = GetForegroundWindow();
+        if (foreground && GetWindowThreadProcessId(foreground, &pid) && pid == GetCurrentProcessId())
+            toggleRequested = !toggleRequested;
+    }
+    if (!toggleRequested || !presentation::PrepareModeChange())
         return;
 
-    const HWND foreground = GetForegroundWindow();
-    DWORD pid = 0;
-    if (!foreground || !GetWindowThreadProcessId(foreground, &pid) || pid != GetCurrentProcessId())
-        return;
-
+    toggleRequested = false;
     const bool active = !IsEnabled();
     InterlockedExchange(&enabled, active ? 1 : 0);
     SetAudioPerformanceMode(active);

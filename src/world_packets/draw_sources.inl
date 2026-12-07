@@ -63,7 +63,8 @@ struct MirroredSources
             if (command.slot != Indexed)
                 continue;
             const auto& draw = *reinterpret_cast<const IndexedTuple*>(command.data);
-            if (std::get<0>(draw) != D3DPT_TRIANGLELIST || !current.indices || !current.declaration)
+            if ((std::get<0>(draw) != D3DPT_TRIANGLELIST && std::get<0>(draw) != D3DPT_TRIANGLESTRIP) ||
+                !current.indices || !current.declaration)
                 return false;
             if (recorded == current)
                 continue;
@@ -122,7 +123,8 @@ struct MirroredSources
             if (!format || !layout ||
                 !mesh.Capture(
                     mirror, current.streams, *layout, current.indices, *format,
-                    {std::get<1>(draw), std::get<2>(draw), std::get<3>(draw), std::get<4>(draw), std::get<5>(draw)}))
+                    {std::get<1>(draw), std::get<2>(draw), std::get<3>(draw), std::get<4>(draw), std::get<5>(draw),
+                     std::get<0>(draw) == D3DPT_TRIANGLESTRIP}))
                 return false;
             unique.push_back({current, draw});
         }

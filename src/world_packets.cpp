@@ -1,4 +1,5 @@
 #include "world_packets.h"
+#include "world_packets/early_replay.h"
 #include "settings.h"
 #include "world_packets/buffer_capture.h"
 #include "world_packets/device_route.h"
@@ -102,7 +103,7 @@ constexpr std::array observedRender{D3DRS_ALPHABLENDENABLE, D3DRS_ZENABLE,
                                     D3DRS_FOGEND,           D3DRS_FOGDENSITY,
                                     D3DRS_FOGCOLOR,         D3DRS_RANGEFOGENABLE,
                                     D3DRS_SHADEMODE,        D3DRS_COLORWRITEENABLE,
-                                    D3DRS_VERTEXBLEND,      D3DRS_INDEXEDVERTEXBLENDENABLE};
+                                    D3DRS_VERTEXBLEND,      D3DRS_INDEXEDVERTEXBLENDENABLE, D3DRS_FILLMODE};
 constexpr std::array alphaRender{D3DRS_SRCBLEND, D3DRS_DESTBLEND, D3DRS_BLENDOP, D3DRS_SEPARATEALPHABLENDENABLE};
 constexpr std::array observedStage{
     D3DTSS_COLOROP,   D3DTSS_COLORARG1, D3DTSS_COLORARG2,     D3DTSS_ALPHAOP,
@@ -158,7 +159,7 @@ struct StateKey
                 valid &= SUCCEEDED(device->GetRenderState(state, &render[state]));
         for (unsigned i = 0; i < observedStage.size(); ++i)
             valid &= SUCCEEDED(device->GetTextureStageState(0, observedStage[i], &textureStage[i]));
-        return valid;
+        return valid && render[D3DRS_FILLMODE] == D3DFILL_SOLID;
     }
 };
 
@@ -182,6 +183,32 @@ HRESULT Append(std::vector<Command>& output, Args... args)
     return D3D_OK;
 }
 
+struct EarlyReplay
+{
+    ReplayInputs inputs;
+    RenderWareState before, after;
+    std::vector<IDirect3DBaseTexture9*> textures;
+
+    ~EarlyReplay()
+    {
+        for (auto* texture : textures)
+            texture->Release();
+    }
+    void KeepTexture(IDirect3DBaseTexture9* texture)
+    {
+        if (texture && std::find(textures.begin(), textures.end(), texture) == textures.end())
+        {
+            textures.push_back(texture);
+            texture->AddRef();
+        }
+    }
+};
+
+auto* NativeStateAt(std::uintptr_t address) noexcept
+{
+    return reinterpret_cast<std::byte*>(address);
+}
+
 struct Job
 {
     enum class Status
@@ -197,6 +224,8 @@ struct Job
     std::vector<Command> commands;
     MirroredSources geometry;
     MatrixPalette palette;
+    std::array<std::unique_ptr<EarlyReplay>, 2> early;
+    unsigned nextReplay = 0;
 };
 
 bool KnownDrawState(const Job& job) noexcept
@@ -368,7 +397,7 @@ class Cache
         Replay
     };
     Result Select(IDirect3DDevice9* device, const void* const* entities, unsigned count, Pass pass,
-                  const StateKey& state, bool allowBuild)
+                  const StateKey& state)
     {
         active_ = nullptr;
         auto& entries = pass == Pass::Alpha ? alphaEntries_ : opaqueEntries_;
@@ -389,7 +418,7 @@ class Cache
                 }
                 match = &entry;
             }
-            if (allowBuild && entry.job && !entry.failed &&
+            if (entry.job && !entry.failed &&
                 entry.job->status.load(std::memory_order_acquire) == Job::Status::Prepared &&
                 !entry.job->palette.Ready() && (!upload || entry.used > upload->used))
                 upload = &entry;
@@ -413,8 +442,6 @@ class Cache
                     upload->failedAt = frame_;
             }
         }
-        if (!allowBuild && (!match || !match->job || match->failed || !match->job->palette.Ready()))
-            return Result::Stock;
         if (match)
         {
             if (match->job && !match->failed &&
@@ -593,17 +620,18 @@ class Recorder
         return usable_;
     }
 
-    void Begin(const void* const* entities, unsigned count, Pass pass, bool allowBuild) noexcept
+    bool Begin(const void* const* entities, unsigned count, Pass pass, ReadReplayInputs readInputs) noexcept
     {
         StateKey state;
         if (recorder || !usable_ || !state.Read(device_, pass))
-            return;
+            return false;
         cursor_ = 0;
+        armEarly_ = false;
         try
         {
-            const auto selected = cache_.Select(device_, entities, count, pass, state, allowBuild);
+            const auto selected = cache_.Select(device_, entities, count, pass, state);
             if (selected == Cache::Result::Stock)
-                return;
+                return false;
             if (selected == Cache::Result::Replay)
             {
                 const auto version = assets::Current(pass);
@@ -611,7 +639,23 @@ class Recorder
                 if (!*lease_ || !assets::SourceBuffers().Current(cache_.Selected().geometry.dependencies))
                 {
                     lease_.reset();
-                    return;
+                    return false;
+                }
+                if (readInputs && readInputs(entities, count, pass, earlyInputs_) && earlyBefore_.Read(NativeStateAt))
+                {
+                    auto& job = cache_.Selected();
+                    const auto known = std::find_if(job.early.begin(), job.early.end(), [&](const auto& entry) {
+                        return entry && entry->inputs == earlyInputs_ && entry->before == earlyBefore_;
+                    });
+                    if (known != job.early.end())
+                    {
+                        const bool consumed = SubmitEarlyReplay(
+                            [&](bool& started) { usable_ = SUCCEEDED(job.palette.Play(device_, started)); },
+                            [&] { (*known)->after.Restore(NativeStateAt); });
+                        lease_.reset();
+                        return consumed;
+                    }
+                    armEarly_ = true;
                 }
                 mode_ = Mode::Replay;
             }
@@ -632,7 +676,9 @@ class Recorder
         catch (const std::bad_alloc&)
         {
             Interrupt();
+            lease_.reset();
         }
+        return false;
     }
 
     void Finish() noexcept
@@ -662,6 +708,11 @@ class Recorder
                 const auto result = job.palette.Play(device_, started);
                 if (FAILED(result))
                     usable_ = false;
+                else if (started && armEarly_)
+                {
+                    lease_.reset();
+                    LearnEarlyReplay(job);
+                }
             }
             if (!started)
             {
@@ -729,6 +780,35 @@ class Recorder
     }
 
   private:
+    void LearnEarlyReplay(Job& job) noexcept
+    {
+        for (const auto& command : job.commands)
+            if (command.slot == Transform &&
+                reinterpret_cast<const MatrixCommand*>(command.data)->key != D3DTS_WORLD)
+                return;
+        const auto draws = std::count_if(job.commands.begin(), job.commands.end(),
+                                         [](const auto& cmd) { return cmd.slot == Indexed; });
+        if (draws != static_cast<decltype(draws)>(earlyInputs_.draws))
+            return;
+        try
+        {
+            auto early = std::make_unique<EarlyReplay>();
+            if (!early->after.Read(NativeStateAt))
+                return;
+            early->before = earlyBefore_;
+            early->inputs = earlyInputs_;
+            early->KeepTexture(job.initial.material.texture);
+            for (const auto& command : job.commands)
+                if (command.slot == Texture)
+                    early->KeepTexture(std::get<1>(reinterpret_cast<const TextureCommand*>(command.data)->input));
+            job.early[job.nextReplay] = std::move(early);
+            job.nextReplay = (job.nextReplay + 1) % job.early.size();
+        }
+        catch (const std::bad_alloc&)
+        {
+        }
+    }
+
     void Disarm() noexcept
     {
         if (recorder == this)
@@ -774,7 +854,9 @@ class Recorder
     std::uint64_t epoch_ = 0;
     unsigned cursor_ = 0, referenceCount_ = 0;
     Mode mode_ = Mode::Stock;
-    bool usable_ = true;
+    ReplayInputs earlyInputs_;
+    RenderWareState earlyBefore_;
+    bool usable_ = true, armEarly_ = false;
 };
 
 void ResourceWrite() noexcept
@@ -1117,11 +1199,11 @@ void BeginFrame(unsigned frame) noexcept
 {
     runtime->BeginFrame(frame);
 }
-void BeginRange(const void* const* entities, unsigned count, Pass pass, bool allowBuild) noexcept
+bool BeginRange(const void* const* entities, unsigned count, Pass pass, ReadReplayInputs readInputs) noexcept
 {
-    if (deviceRoute.CallbacksIdle())
-        runtime->Begin(entities, count, pass, allowBuild);
+    return deviceRoute.CallbacksIdle() && runtime->Begin(entities, count, pass, readInputs);
 }
+
 void EndRange() noexcept
 {
     if (deviceRoute.CallbacksIdle())

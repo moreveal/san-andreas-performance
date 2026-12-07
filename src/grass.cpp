@@ -2,6 +2,7 @@
 #include "grass.h"
 
 #include "performance_mode.h"
+#include "frame_tuning.h"
 #include "world_assets.h"
 #include "world_packets/buffer_capture.h"
 #include "world_packets/device_route.h"
@@ -645,7 +646,7 @@ void Render(ValidateRenderCode validate) noexcept
     plantCandidates = &candidates;
     auto* device = Game<IDirect3DDevice9*>(0xC97C28);
     IDirect3DVertexShader9* shader = nullptr;
-    if (dense && device && !assets::beforeResourceWrite && KnownDevice(device) && validate() &&
+    if (dense && device && frame_tuning::Use(frame_tuning::Pass::Grass) && !assets::beforeResourceWrite && KnownDevice(device) && validate() &&
         NativeRenderState(*device))
     {
         if (!resources)

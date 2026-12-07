@@ -14,6 +14,7 @@
 #include "grass.h"
 #include "ped_scan.h"
 #include "performance_mode.h"
+#include "frame_tuning.h"
 #include "prelight.h"
 #include "presentation.h"
 #include "samp_text.h"
@@ -599,6 +600,12 @@ bool NativePlacementMatches() noexcept;
 void __cdecl ServiceFrame() noexcept
 {
     performance::PollShortcut();
+    frame_tuning::BeginFrame();
+    static const bool shadowSlotsInitialized = [] {
+        stencil::InstallStaticShadowSlots();
+        return true;
+    }();
+    (void)shadowSlotsInitialized;
     world_scan::InitializeOnFrame();
     ValidateShadowEdges();
     prelight::Validate();
@@ -1349,6 +1356,7 @@ void Install(HMODULE module) noexcept
     const bool rayMatches = NativeRayMatches();
     const bool boundsMatch = NativeTouchBoundsMatch();
     const bool renderMatches = NativeStencilRenderMatches();
+    constexpr std::array<std::uintptr_t, 0> raw{};
     // Match both init calls and the light-count reset, allowing mods to
     // redirect either call without changing the surrounding Idle code.
     const bool frameMatches =
@@ -1416,7 +1424,9 @@ void Install(HMODULE module) noexcept
         if (render)
         {
             if (NativeVolumeRasterMatches())
-                stencil::EnableOpaqueVolumeFastPath();
+                stencil::EnableOpaqueVolumeFastPath(
+                    MatchesFunction(0x3FA520, 0x140, 0x9ED82584F6D7D1AEull, raw) &&
+                    MatchesFunction(0x3FC2D0, 0x43, 0x3D7608E28E90AB3Bull, raw));
             RedirectCall(kRenderVolumesCall.rva, &stencil::RenderVolumesHook);
         }
     }

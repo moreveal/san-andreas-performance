@@ -34,7 +34,8 @@ static_assert(sizeof(ImmediateVertex) == 36 && offsetof(ImmediateVertex, color) 
 inline constexpr unsigned kSubmitVertices = 2046;
 
 template <class Submit>
-void SubmitVolumes(const ShadowObject* volume, ImmediateVertex* scratch, std::uint32_t color, Submit submit)
+void SubmitVolumes(const ShadowObject* volume, ImmediateVertex* scratch, std::uint32_t color, Submit submit,
+                   unsigned skip = 0)
 {
     unsigned used = 0;
     for (; volume; volume = volume->next)
@@ -42,6 +43,17 @@ void SubmitVolumes(const ShadowObject* volume, ImmediateVertex* scratch, std::ui
         const auto* source = volume->vertices;
         const auto count = static_cast<int>(volume->count);
         unsigned remaining = count > 0 ? static_cast<unsigned>(count / 3 * 3) : 0;
+        if (skip)
+        {
+            if (skip >= remaining)
+            {
+                skip -= remaining;
+                continue;
+            }
+            source += skip;
+            remaining -= skip;
+            skip = 0;
+        }
         while (remaining != 0)
         {
             const auto batch = (std::min)(remaining, kSubmitVertices - used);
@@ -65,6 +77,7 @@ void SubmitVolumes(const ShadowObject* volume, ImmediateVertex* scratch, std::ui
         submit(used);
 }
 
-void EnableOpaqueVolumeFastPath() noexcept;
+void EnableOpaqueVolumeFastPath(bool allowPackedVolumes) noexcept;
+void InstallStaticShadowSlots() noexcept;
 void RenderVolumesHook();
 } // namespace stencil

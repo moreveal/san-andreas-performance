@@ -1,6 +1,11 @@
 #include "stencil_render.h"
 #include "stencil_d3d9.h"
 #include "performance_mode.h"
+#include "frame_tuning.h"
+
+#include <cstring>
+#include <memory>
+#include <vector>
 
 namespace stencil
 {
@@ -12,6 +17,7 @@ constexpr std::uintptr_t nativeSetRwState = 0x7FE420;
 constexpr std::uintptr_t nativeGetRwState = 0x7FD810;
 constexpr unsigned minimumVertices = 1024;
 bool opaqueVolumeFastPath = false;
+bool packedVolumeFastPath = false;
 
 enum RenderState
 {
@@ -44,6 +50,131 @@ bool HasLargeBatch(const ShadowObject* volume) noexcept
     return false;
 }
 
+template <class T>
+struct Release
+{
+    void operator()(T* value) const noexcept
+    {
+        value->Release();
+    }
+};
+
+bool DrawPackedVolumes(IDirect3DDevice9& device, const ShadowObject* scene, unsigned& submitted) noexcept
+{
+    thread_local bool submitting = false;
+    if (submitting)
+        return false;
+    struct Submission
+    {
+        explicit Submission(bool& value) noexcept : active(value)
+        {
+            active = true;
+        }
+        ~Submission()
+        {
+            active = false;
+        }
+        bool& active;
+    } submission(submitting);
+
+    D3DCAPS9 caps{};
+    DWORD blend{}, indexed{};
+    if (FAILED(device.GetDeviceCaps(&caps)) || FAILED(device.GetRenderState(D3DRS_VERTEXBLEND, &blend)) ||
+        blend != D3DVBF_DISABLE || FAILED(device.GetRenderState(D3DRS_INDEXEDVERTEXBLENDENABLE, &indexed)) || indexed)
+        return false;
+
+    // Position is the only vertex input read by this stencil pass. Group
+    // direct draws on native batch boundaries so a failed draw can resume
+    // with the stock path at the first triangle that has not been submitted.
+    const unsigned perDraw =
+        ((std::min)(static_cast<unsigned>(caps.MaxPrimitiveCount), 65532u / 3) * 3 / kSubmitVertices) * kSubmitVertices;
+    if (!perDraw)
+        return false;
+    constexpr unsigned scratchLimit = 1024 * 1024;
+    unsigned count = 0;
+    for (auto* volume = scene; volume; volume = volume->next)
+    {
+        const auto vertices = static_cast<int>(volume->count);
+        if (vertices <= 0)
+            continue;
+        const auto complete = static_cast<unsigned>(vertices / 3 * 3);
+        if (complete > scratchLimit - count || (complete && !volume->vertices))
+            return false;
+        count += complete;
+    }
+    if (count < minimumVertices)
+        return false;
+
+    thread_local std::vector<Vec3> packed;
+    try
+    {
+        packed.resize(count);
+    }
+    catch (const std::bad_alloc&)
+    {
+        return false;
+    }
+    auto* destination = packed.data();
+    for (auto* volume = scene; volume; volume = volume->next)
+    {
+        const auto vertices = static_cast<int>(volume->count);
+        if (vertices >= 3)
+        {
+            const auto complete = static_cast<unsigned>(vertices / 3 * 3);
+            std::memcpy(destination, volume->vertices, complete * sizeof(Vec3));
+            destination += complete;
+        }
+    }
+
+    IDirect3DVertexDeclaration9* decl = nullptr;
+    IDirect3DVertexBuffer9* stream = nullptr;
+    UINT offset{}, stride{}, frequency{};
+    DWORD fvf{};
+    if (FAILED(device.GetVertexDeclaration(&decl)))
+        return false;
+    const std::unique_ptr<IDirect3DVertexDeclaration9, Release<IDirect3DVertexDeclaration9>> layout(decl);
+    if (FAILED(device.GetFVF(&fvf)) || FAILED(device.GetStreamSourceFreq(0, &frequency)) || frequency != 1 ||
+        FAILED(device.GetStreamSource(0, &stream, &offset, &stride)))
+        return false;
+    const std::unique_ptr<IDirect3DVertexBuffer9, Release<IDirect3DVertexBuffer9>> retained(stream);
+    if (FAILED(device.SetFVF(D3DFVF_XYZ)))
+        return false;
+
+    // Match the conventional Im3D state changes through its own cache.
+    using WorldMatrix = int(__cdecl*)(const void*);
+    using RenderState = int(__cdecl*)(int, int);
+    using TextureStage = int(__cdecl*)(int, int, int);
+    reinterpret_cast<WorldMatrix>(0x7FA520)(nullptr);
+    const auto rwSet = reinterpret_cast<RenderState>(0x7FC2D0);
+    rwSet(D3DRS_LIGHTING, FALSE);
+    rwSet(D3DRS_NORMALIZENORMALS, FALSE);
+    rwSet(D3DRS_CLIPPING, TRUE);
+    const auto rwStage = reinterpret_cast<TextureStage>(0x7FC340);
+    rwStage(0, D3DTSS_COLOROP, D3DTOP_SELECTARG2);
+    rwStage(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+    rwStage(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG2);
+    rwStage(0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
+    reinterpret_cast<void(__cdecl*)()>(0x7FC200)();
+
+    while (submitted < count)
+    {
+        const auto batch = (std::min)(perDraw, count - submitted);
+        if (FAILED(device.DrawPrimitiveUP(D3DPT_TRIANGLELIST, batch / 3, packed.data() + submitted, sizeof(Vec3))))
+            break;
+        submitted += batch;
+
+        // The recognized callback is either empty or advances the batch counter.
+        for (unsigned i = 0; i < batch; i += kSubmitVertices)
+            reinterpret_cast<void(__cdecl*)()>(0x541330)();
+    }
+    if (fvf)
+        device.SetFVF(fvf);
+    else
+        device.SetVertexDeclaration(decl);
+    device.SetStreamSource(0, stream, offset, stride);
+    return submitted == count;
+}
+
 bool __cdecl RenderSinglePass(const std::uint32_t* color) noexcept
 {
     if (!performance::IsEnabled())
@@ -67,6 +198,10 @@ bool __cdecl RenderSinglePass(const std::uint32_t* color) noexcept
     if (!pipelines.transform || !pipelines.triangles || pipelines.transform != pipelines.platformTransform ||
         pipelines.triangles != pipelines.platformTriangles)
         return false;
+    const bool useImmediate = frame_tuning::Use(frame_tuning::Pass::Stencil);
+    const bool usePacked = packedVolumeFastPath && frame_tuning::Use(frame_tuning::Pass::StencilPacked);
+    if (!useImmediate && !usePacked)
+        return false;
 
     const auto setState = *reinterpret_cast<const SetRwState*>(engine + 0x20);
     const auto getState = *reinterpret_cast<const GetRwState*>(engine + 0x24);
@@ -85,27 +220,36 @@ bool __cdecl RenderSinglePass(const std::uint32_t* color) noexcept
         // With a null raster and vertex alpha already enabled, Im3D leaves
         // the cached blend and alpha-test states alone during submission.
         if (opaqueVolumeFastPath && setState == reinterpret_cast<SetRwState>(nativeSetRwState) &&
-            getState == reinterpret_cast<GetRwState>(nativeGetRwState) &&
-            getState(TextureRaster, &texture) && !texture &&
-            getState(VertexAlphaEnable, &vertexAlpha) && vertexAlpha == TRUE)
+            getState == reinterpret_cast<GetRwState>(nativeGetRwState) && getState(TextureRaster, &texture) &&
+            !texture && getState(VertexAlphaEnable, &vertexAlpha) && vertexAlpha == TRUE)
             raster.EnableForOpaqueVolumes();
 
         auto* vertices = reinterpret_cast<ImmediateVertex*>(0xC4D958);
         auto& vertexCount = *reinterpret_cast<unsigned*>(0xC4B950);
         auto& indexCount = *reinterpret_cast<unsigned*>(0xC4B954);
         indexCount = 0;
-        SubmitVolumes(scene, vertices, *color, [&](unsigned count) {
-            vertexCount = count;
-            setState(TextureRaster, nullptr);
-            reinterpret_cast<void(__cdecl*)()>(0x541330)(); // Native flush callback
-            if (reinterpret_cast<Transform>(0x7EF450)(vertices, count, nullptr, 0x18))
-            {
-                // The native index buffer is [0, 1, 2, ...]. Both RenderWare
-                // entry points feed the same triangle-list pipeline.
-                reinterpret_cast<RenderTriangles>(0x7EF6B0)(3);
-                reinterpret_cast<Im3DEnd>(0x7EF520)();
-            }
-        });
+        unsigned submitted = 0;
+        const bool packed = usePacked && raster.PositionOnly() && DrawPackedVolumes(*device, scene, submitted);
+        if (!packed && !useImmediate && !submitted)
+            return false;
+        if (!packed)
+        {
+            SubmitVolumes(
+                scene, vertices, *color,
+                [&](unsigned count) {
+                    vertexCount = count;
+                    setState(TextureRaster, nullptr);
+                    reinterpret_cast<void(__cdecl*)()>(0x541330)(); // Native flush callback
+                    if (reinterpret_cast<Transform>(0x7EF450)(vertices, count, nullptr, 0x18))
+                    {
+                        // The native index buffer is [0, 1, 2, ...]. Both RenderWare
+                        // entry points feed the same triangle-list pipeline.
+                        reinterpret_cast<RenderTriangles>(0x7EF6B0)(3);
+                        reinterpret_cast<Im3DEnd>(0x7EF520)();
+                    }
+                },
+                submitted);
+        }
         vertexCount = 0;
     }
 
@@ -116,9 +260,10 @@ bool __cdecl RenderSinglePass(const std::uint32_t* color) noexcept
 }
 } // namespace
 
-void EnableOpaqueVolumeFastPath() noexcept
+void EnableOpaqueVolumeFastPath(bool allowPackedVolumes) noexcept
 {
     opaqueVolumeFastPath = true;
+    packedVolumeFastPath = allowPackedVolumes;
 }
 
 __declspec(naked) void RenderVolumesHook()
