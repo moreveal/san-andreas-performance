@@ -1,0 +1,548 @@
+diff --git a/src/backend/core.cpp b/src/backend/core.cpp
+index 7644530..b4ddaf1 100644
+--- a/src/backend/core.cpp
++++ b/src/backend/core.cpp
+@@ -57,20 +57,17 @@ void ApplyDynamicOverrides(std::int16_t bankId, OriginalSoundBank& bank) {
+     ReleaseSRWLockShared(&gOverrideLock);
+ }
+ 
++VehicleBank::~VehicleBank() {
++    for (auto* buffer : baseBuffers) {
++        if (buffer) {
++            buffer->Release();
++        }
++    }
++}
++
+ void ReleaseVehicleBanks(
+     std::unordered_map<std::int16_t, std::unique_ptr<VehicleBank>>& banks
+ ) {
+-    for (auto& [bankId, bank] : banks) {
+-        if (!bank) {
+-            continue;
+-        }
+-        for (auto*& buffer : bank->baseBuffers) {
+-            if (buffer) {
+-                buffer->Release();
+-                buffer = nullptr;
+-            }
+-        }
+-    }
+     banks.clear();
+ }
+ 
+@@ -78,9 +75,9 @@ HMODULE gModule{};
+ HANDLE gThread{};
+ HANDLE gWakeEvent{};
+ std::atomic<bool> gWakePending{};
+-std::atomic<bool> gGameAudioActive{};
++volatile LONG gGameAudioState = AudioIdle;
+ HANDLE gStopEvent{};
+-std::array<AudioJob, kQueueCapacity> gJobs{};
++std::array<AudioJobSlot, kQueueCapacity> gJobs{};
+ std::atomic<std::uint32_t> gWrite{};
+ std::atomic<std::uint32_t> gRead{};
+ std::atomic<bool> gReady{};
+@@ -126,15 +123,45 @@ void WakeBackend() {
+ // release delays it by much more. The worker waits for the burst to end,
+ // which takes a fraction of a millisecond; the limit only guards against a
+ // service that never reports its end.
++namespace {
++struct AudioWait {
++    using Wait = BOOL(WINAPI*)(volatile VOID*, PVOID, SIZE_T, DWORD);
++    using Wake = VOID(WINAPI*)(PVOID);
++    const HMODULE sync = GetModuleHandleW(L"api-ms-win-core-synch-l1-2-0.dll");
++    const Wait wait = sync ? reinterpret_cast<Wait>(GetProcAddress(sync, "WaitOnAddress")) : nullptr;
++    const Wake wake = sync ? reinterpret_cast<Wake>(GetProcAddress(sync, "WakeByAddressSingle")) : nullptr;
++};
++
++const AudioWait& GetAudioWait() {
++    static const AudioWait api;
++    return api;
++}
++}
++
+ void WaitForGameAudio() {
+-    constexpr auto kMaximumWait = std::chrono::milliseconds(4);
+-    if (!gGameAudioActive.load(std::memory_order_acquire)) {
++    if (gGameAudioState == AudioIdle) {
++        return;
++    }
++    const auto state = InterlockedCompareExchange(
++        &gGameAudioState, AudioWaiter, AudioActive
++    );
++    if (state == AudioIdle) {
+         return;
+     }
+-    const auto deadline = std::chrono::steady_clock::now() + kMaximumWait;
+-    while (gGameAudioActive.load(std::memory_order_acquire) &&
+-           std::chrono::steady_clock::now() < deadline) {
+-        SwitchToThread();
++    const auto& api = GetAudioWait();
++    LONG expected = AudioWaiter;
++    if (api.wait && api.wake) {
++        api.wait(&gGameAudioState, &expected, sizeof(expected), 4);
++    } else {
++        Sleep(1);
++    }
++}
++
++void EndGameAudio() {
++    if (InterlockedExchange(&gGameAudioState, AudioIdle) == AudioWaiter) {
++        if (const auto wake = GetAudioWait().wake) {
++            wake(const_cast<LONG*>(&gGameAudioState));
++        }
+     }
+ }
+ 
+diff --git a/src/backend/core.h b/src/backend/core.h
+index 9fe2840..20d2e0a 100644
+--- a/src/backend/core.h
++++ b/src/backend/core.h
+@@ -2,6 +2,9 @@
+ 
+ #include "backend/prelude.h"
+ 
++#include <new>
++#include <type_traits>
++
+ namespace backend {
+ 
+ constexpr std::uint32_t kQueueCapacity = 8192;
+@@ -92,8 +95,11 @@ enum class VoiceGroup : std::uint8_t {
+ };
+ 
+ struct VehicleBank {
++    ~VehicleBank();
+     OriginalSoundBank samples;
+     std::array<IDirectSoundBuffer*, kMaxOriginalSounds> baseBuffers{};
++    std::size_t pcmBytes{};
++    std::uint64_t lastUsed{};
+     bool loadAttempted{};
+     bool loaded{};
+ };
+@@ -109,9 +115,27 @@ extern HMODULE gModule;
+ extern HANDLE gThread;
+ extern HANDLE gWakeEvent;
+ extern std::atomic<bool> gWakePending;
+-extern std::atomic<bool> gGameAudioActive;
++enum GameAudioState : LONG { AudioIdle, AudioActive, AudioWaiter };
++extern volatile LONG gGameAudioState;
+ extern HANDLE gStopEvent;
+-extern std::array<AudioJob, kQueueCapacity> gJobs;
++// The producer constructs a job before publishing its index. Unused slots
++// need only zero-initialized storage, rather than a prebuilt job in the DLL.
++struct AudioJobSlot {
++    void Store(const AudioJob& job) noexcept {
++        ::new (storage) AudioJob(job);
++    }
++
++    const AudioJob& Load() const noexcept {
++        return *std::launder(reinterpret_cast<const AudioJob*>(storage));
++    }
++
++private:
++    alignas(AudioJob) unsigned char storage[sizeof(AudioJob)];
++};
++static_assert(std::is_trivially_copy_constructible_v<AudioJob>);
++static_assert(std::is_trivially_destructible_v<AudioJob>);
++
++extern std::array<AudioJobSlot, kQueueCapacity> gJobs;
+ extern std::atomic<std::uint32_t> gWrite;
+ extern std::atomic<std::uint32_t> gRead;
+ extern std::atomic<bool> gReady;
+@@ -138,6 +162,7 @@ extern bool gBankSourcesDirty;
+ extern bool gDynamicBanksDirty;
+ void WakeBackend();
+ void WaitForGameAudio();
++void EndGameAudio();
+ void RequestDeviceRecovery();
+ bool AudioCallSucceeded(HRESULT result);
+ bool IsRuntimeStopJob(AudioJobType type);
+diff --git a/src/backend/thread.cpp b/src/backend/thread.cpp
+index 1707b88..f14b96b 100644
+--- a/src/backend/thread.cpp
++++ b/src/backend/thread.cpp
+@@ -26,7 +26,7 @@ DWORD WINAPI BackendThread(void*) {
+          !CreateAudioDevice(&directSound, &listener);
+          ++attempt) {
+         const DWORD retryMs = attempt < 100 ? 50 : 500;
+-        if (WaitForSingleObject(gStopEvent, retryMs) == WAIT_OBJECT_0) {
++        if (WaitForSingleObject(gStopEvent, retryMs) != WAIT_TIMEOUT) {
+             return 2;
+         }
+     }
+@@ -64,7 +64,13 @@ DWORD WINAPI BackendThread(void*) {
+         gReplaceDialogues.load(std::memory_order_acquire);
+     auto resetEpoch = gResetEpoch.load(std::memory_order_acquire);
+     auto nextDeviceHealthCheck = GetTickCount64() + 1000;
+-    while (WaitForMultipleObjects(2, waits, FALSE, 10) != WAIT_OBJECT_0) {
++    for (;;) {
++        const bool idle = voices.empty() && minigunSources.empty() &&
++                          vehicleSources.empty() && virtualRuntimeSources.empty();
++        const auto signal = WaitForMultipleObjects(2, waits, FALSE, idle ? 100 : 10);
++        if (signal != WAIT_OBJECT_0 + 1 && signal != WAIT_TIMEOUT) {
++            break;
++        }
+         // Cleared before the queues are read: a job queued after this point
+         // signals again, one queued before it is seen by this pass.
+         gWakePending.exchange(false, std::memory_order_acq_rel);
+@@ -123,8 +129,7 @@ DWORD WINAPI BackendThread(void*) {
+                     directSound = nullptr;
+                 }
+ 
+-                while (WaitForSingleObject(gStopEvent, 500) !=
+-                       WAIT_OBJECT_0) {
++                while (WaitForSingleObject(gStopEvent, 500) == WAIT_TIMEOUT) {
+                     if (CreateAudioDevice(&directSound, &listener)) {
+                         gReady.store(true, std::memory_order_release);
+                         gDeviceRecoveryRequested.store(
+@@ -252,7 +257,7 @@ DWORD WINAPI BackendThread(void*) {
+             // Starts before stops: a sound the game started and stopped
+             // within one worker pass must end stopped.
+             while (read != write) {
+-                const auto& job = gJobs[read];
++                const auto& job = gJobs[read].Load();
+                 if (dialogueReplacementIsEnabled &&
+                     (job.type == AudioJobType::DialogueStart ||
+                      job.type == AudioJobType::StatefulStart)) {
+@@ -325,7 +330,7 @@ DWORD WINAPI BackendThread(void*) {
+             }
+         }
+         while (read != write) {
+-            const auto& job = gJobs[read];
++            const auto& job = gJobs[read].Load();
+             if (job.type == AudioJobType::DialogueStart ||
+                 job.type == AudioJobType::DialogueUpdate ||
+                 job.type == AudioJobType::DialogueStop ||
+diff --git a/src/backend/vehicle_banks.cpp b/src/backend/vehicle_banks.cpp
+index aef825f..d0fb31c 100644
+--- a/src/backend/vehicle_banks.cpp
++++ b/src/backend/vehicle_banks.cpp
+@@ -2,6 +2,57 @@
+ 
+ namespace backend {
+ 
++namespace {
++using Banks = std::unordered_map<std::int16_t, std::unique_ptr<VehicleBank>>;
++
++VehicleBank& TouchBank(Banks& banks, std::int16_t bankId) {
++    static std::uint64_t clock = 0;
++    auto& entry = banks[bankId];
++    if (!entry) {
++        entry = std::make_unique<VehicleBank>();
++    }
++    entry->lastUsed = ++clock;
++    return *entry;
++}
++
++void TrimBanks(Banks& banks, std::int16_t bankId, VehicleBank& current) {
++    // Keep room for all stock vehicle banks so driving through traffic does
++    // not evict them in favor of dialogue banks that are much bigger.
++    const bool genrl = bankId < 144;
++    const std::size_t maxBanks = genrl ? 144 : 64;
++    const std::size_t maxPcmBytes = (genrl ? 48 : 64) * 1024 * 1024;
++    if (!current.loaded) {
++        current.samples = OriginalSoundBank{};
++    }
++    current.pcmBytes = current.samples.PcmBytes();
++    std::size_t count = 1;
++    std::size_t bytes = current.pcmBytes;
++    for (const auto& [id, bank] : banks) {
++        if (id != bankId && (id < 144) == genrl) {
++            ++count;
++            bytes += bank->pcmBytes;
++        }
++    }
++    while (count > maxBanks || bytes > maxPcmBytes) {
++        auto oldest = banks.end();
++        for (auto it = banks.begin(); it != banks.end(); ++it) {
++            if (it->first == bankId || (it->first < 144) != genrl) {
++                continue;
++            }
++            if (oldest == banks.end() || it->second->lastUsed < oldest->second->lastUsed) {
++                oldest = it;
++            }
++        }
++        if (oldest == banks.end()) {
++            break;
++        }
++        --count;
++        bytes -= oldest->second->pcmBytes;
++        banks.erase(oldest);
++    }
++}
++}
++
+ VehicleBank* GetVehicleBank(
+     std::unordered_map<std::int16_t, std::unique_ptr<VehicleBank>>& banks,
+     const std::string& lookupPath,
+@@ -11,10 +62,7 @@ VehicleBank* GetVehicleBank(
+     if (bankId < 0) {
+         return nullptr;
+     }
+-    auto& entry = banks[bankId];
+-    if (!entry) {
+-        entry = std::make_unique<VehicleBank>();
+-    }
++    auto* entry = &TouchBank(banks, bankId);
+     if (!entry->loadAttempted) {
+         entry->loadAttempted = true;
+         std::string error;
+@@ -35,8 +83,9 @@ VehicleBank* GetVehicleBank(
+         if (previousPriority != THREAD_PRIORITY_ERROR_RETURN) {
+             SetThreadPriority(thread, previousPriority);
+         }
++        TrimBanks(banks, bankId, *entry);
+     }
+-    return entry->loaded ? entry.get() : nullptr;
++    return entry->loaded ? entry : nullptr;
+ }
+ 
+ VehicleBank* GetDialogueBank(
+@@ -48,10 +97,7 @@ VehicleBank* GetDialogueBank(
+     if (bankId < 0) {
+         return nullptr;
+     }
+-    auto& entry = banks[bankId];
+-    if (!entry) {
+-        entry = std::make_unique<VehicleBank>();
+-    }
++    auto* entry = &TouchBank(banks, bankId);
+     if (!entry->loadAttempted) {
+         entry->loadAttempted = true;
+         std::string error;
+@@ -86,8 +132,9 @@ VehicleBank* GetDialogueBank(
+         if (previousPriority != THREAD_PRIORITY_ERROR_RETURN) {
+             SetThreadPriority(thread, previousPriority);
+         }
++        TrimBanks(banks, bankId, *entry);
+     }
+-    return entry->loaded ? entry.get() : nullptr;
++    return entry->loaded ? entry : nullptr;
+ }
+ 
+ Voice* FindVehicleVoice(
+diff --git a/src/modules/hook_freeze.cpp b/src/modules/hook_freeze.cpp
+index 26f94b7..913e6ba 100644
+--- a/src/modules/hook_freeze.cpp
++++ b/src/modules/hook_freeze.cpp
+@@ -6,9 +6,7 @@
+ namespace runtime {
+ namespace {
+ 
+-// The holder may itself be suspended for a moment by a plugin that does not
+-// take the mutex; after this long the freeze goes ahead without it.
+-constexpr DWORD kWaitMs = 10000;
++constexpr DWORD kWaitMs = 1000;
+ 
+ } // namespace
+ 
+diff --git a/src/modules/hook_freeze.h b/src/modules/hook_freeze.h
+index c1325d6..2c994f8 100644
+--- a/src/modules/hook_freeze.h
++++ b/src/modules/hook_freeze.h
+@@ -14,6 +14,7 @@ class HookFreezeLock {
+ public:
+     HookFreezeLock();
+     ~HookFreezeLock();
++    explicit operator bool() const { return owned; }
+     HookFreezeLock(const HookFreezeLock&) = delete;
+     HookFreezeLock& operator=(const HookFreezeLock&) = delete;
+ 
+diff --git a/src/modules/hooks_install.cpp b/src/modules/hooks_install.cpp
+index 21f65ee..686db7e 100644
+--- a/src/modules/hooks_install.cpp
++++ b/src/modules/hooks_install.cpp
+@@ -6,6 +6,10 @@
+ namespace runtime {
+ 
+ bool InstallHooks() {
++    HookFreezeLock freeze;
++    if (!freeze) {
++        return false;
++    }
+     const auto signature =
+         *reinterpret_cast<const volatile std::uint32_t*>(kGameSignatureAddress);
+     if (signature != kGame10UsCompactSignature &&
+@@ -124,7 +128,6 @@ bool InstallHooks() {
+                 return;
+             }
+             UninstallRequestNewSoundHotpatch();
+-            HookFreezeLock freeze;
+             MH_DisableHook(MH_ALL_HOOKS);
+             MH_Uninitialize();
+         }
+@@ -294,11 +297,8 @@ bool InstallHooks() {
+         return false;
+     }
+ 
+-    {
+-        HookFreezeLock freeze;
+-        if (MH_EnableHook(MH_ALL_HOOKS) != MH_OK) {
+-            return false;
+-        }
++    if (MH_EnableHook(MH_ALL_HOOKS) != MH_OK) {
++        return false;
+     }
+ 
+     if (!InstallRequestNewSoundHotpatch()) {
+diff --git a/src/sound_bank.cpp b/src/sound_bank.cpp
+index 95f24b9..8b88114 100644
+--- a/src/sound_bank.cpp
++++ b/src/sound_bank.cpp
+@@ -12,6 +12,8 @@ constexpr std::size_t kBankLookupEntrySize = 12;
+ constexpr std::size_t kPakLookupEntrySize = 52;
+ constexpr std::size_t kPakFilenameSize = 12;
+ constexpr std::size_t kMaxSounds = 400;
++constexpr std::size_t kMaxBankBytes = 32 * 1024 * 1024;
++constexpr std::size_t kMaxWaveBytes = 8 * 1024 * 1024;
+ constexpr std::size_t kSoundInfoSize = 12;
+ constexpr std::size_t kBankHeaderSize = 4 + kMaxSounds * kSoundInfoSize;
+ constexpr std::uint16_t kWaveFormatExtensible = 0xFFFE;
+@@ -133,10 +135,10 @@ bool OriginalSoundBank::Load(
+ ) {
+     mSampleCount = 0;
+     for (auto& sample : mSamples) {
+-        sample = {};
++        sample = OriginalPcmSample{};
+     }
+     for (auto& sample : mOriginalSamples) {
+-        sample = {};
++        sample = OriginalPcmSample{};
+     }
+ 
+     std::ifstream lookup(lookupPath, std::ios::binary);
+@@ -181,6 +183,10 @@ bool OriginalSoundBank::Load(
+         return false;
+     }
+ 
++    if (bankDataSize > kMaxBankBytes) {
++        error = "sound bank exceeds the runtime PCM budget";
++        return false;
++    }
+     if (bankDataSize > RemainingBytes(genrl)) {
+         error = "sound bank data runs past the end of " + archivePath;
+         return false;
+@@ -232,12 +238,28 @@ bool OriginalSoundBank::ApplyWaveOverride(
+         error = "override sound id is outside the sound bank";
+         return false;
+     }
++    const auto index = static_cast<std::size_t>(soundId);
++    auto& sample = mSamples[index];
++    auto& original = mOriginalSamples[index];
++    // The first replacement keeps a copy for restoration. Later ones can
++    // reuse the space occupied by the previous override.
++    const auto retained =
++        PcmBytes() - (original.sampleRate ? sample.pcm.capacity() : 0);
++    if (retained >= kMaxBankBytes) {
++        error = "sound bank exceeds the runtime PCM budget";
++        return false;
++    }
++    const auto available = kMaxBankBytes - retained;
+ 
+     std::ifstream wave(path, std::ios::binary);
+     if (!wave) {
+         error = "cannot open override " + path;
+         return false;
+     }
++    if (RemainingBytes(wave) > kMaxWaveBytes + 256 * 1024) {
++        error = "override file exceeds the runtime PCM budget";
++        return false;
++    }
+     std::array<std::uint8_t, 12> riff{};
+     if (!ReadExact(wave, riff.data(), riff.size()) ||
+         std::memcmp(riff.data(), "RIFF", 4) != 0 ||
+@@ -277,6 +299,10 @@ bool OriginalSoundBank::ApplyWaveOverride(
+             sampleRate = ReadU32(format.data() + 4);
+             bitsPerSample = ReadU16(format.data() + 14);
+         } else if (std::memcmp(chunk.data(), "data", 4) == 0) {
++            if (!pcm.empty() || chunkSize > kMaxWaveBytes || chunkSize > available) {
++                error = "invalid or oversized override data chunk";
++                return false;
++            }
+             if (chunkSize > RemainingBytes(wave)) {
+                 error = "override data chunk runs past the end of the file";
+                 return false;
+@@ -302,11 +328,8 @@ bool OriginalSoundBank::ApplyWaveOverride(
+         return false;
+     }
+ 
+-    const auto index = static_cast<std::size_t>(soundId);
+-    auto& sample = mSamples[index];
+-    auto& original = mOriginalSamples[index];
+     if (original.sampleRate == 0) {
+-        original = sample;
++        original = std::move(sample);
+     }
+     sample.pcm = std::move(pcm);
+     sample.sampleRate = sampleRate;
+@@ -326,11 +349,21 @@ bool OriginalSoundBank::RestoreOriginal(std::int16_t soundId) {
+     }
+     const auto index = static_cast<std::size_t>(soundId);
+     if (mOriginalSamples[index].sampleRate != 0) {
+-        mSamples[index] = mOriginalSamples[index];
++        mSamples[index] = std::move(mOriginalSamples[index]);
++        mOriginalSamples[index] = OriginalPcmSample{};
+     }
+     return true;
+ }
+ 
++std::size_t OriginalSoundBank::PcmBytes() const {
++    std::size_t bytes = 0;
++    for (std::size_t index = 0; index < mSampleCount; ++index) {
++        bytes += mSamples[index].pcm.capacity();
++        bytes += mOriginalSamples[index].pcm.capacity();
++    }
++    return bytes;
++}
++
+ const OriginalPcmSample* OriginalSoundBank::Get(std::int16_t soundId) const {
+     if (soundId < 0 || static_cast<std::size_t>(soundId) >= mSampleCount) {
+         return nullptr;
+diff --git a/src/sound_bank.h b/src/sound_bank.h
+index f3e143f..4be7231 100644
+--- a/src/sound_bank.h
++++ b/src/sound_bank.h
+@@ -31,6 +31,7 @@ public:
+         std::string& error
+     );
+     bool RestoreOriginal(std::int16_t soundId);
++    std::size_t PcmBytes() const;
+     const OriginalPcmSample* Get(std::int16_t soundId) const;
+ 
+ private:
+diff --git a/src/weapon_backend.cpp b/src/weapon_backend.cpp
+index 678272b..c03b4cf 100644
+--- a/src/weapon_backend.cpp
++++ b/src/weapon_backend.cpp
+@@ -12,7 +12,7 @@ bool WeaponBackendStart(void* module) {
+     gRead.store(0, std::memory_order_release);
+     gResetEpoch.store(0, std::memory_order_release);
+     gWakePending.store(false, std::memory_order_release);
+-    gGameAudioActive.store(false, std::memory_order_release);
++    InterlockedExchange(&gGameAudioState, AudioIdle);
+     ClearCoalescedJobs();
+     AcquireSRWLockExclusive(&gCoalescedJobLock);
+     gCoalescedJobs.reserve(1024);
+@@ -105,7 +105,7 @@ bool WeaponBackendEnqueue(const AudioJob& job) {
+     if (next == gRead.load(std::memory_order_acquire)) {
+         return false;
+     }
+-    gJobs[write] = job;
++    gJobs[write].Store(job);
+     gWrite.store(next, std::memory_order_release);
+     WakeBackend();
+     return true;
+@@ -321,9 +321,9 @@ void WeaponBackendUpdateEnvironment(bool canSeeOutside) {
+ }
+ 
+ void WeaponBackendBeginGameAudio() {
+-    gGameAudioActive.store(true, std::memory_order_release);
++    InterlockedExchange(&gGameAudioState, AudioActive);
+ }
+ 
+ void WeaponBackendEndGameAudio() {
+-    gGameAudioActive.store(false, std::memory_order_release);
++    EndGameAudio();
+ }

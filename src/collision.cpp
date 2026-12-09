@@ -278,7 +278,7 @@ BOOL CALLBACK CreatePool(PINIT_ONCE, void*, void**) noexcept
 
 bool ParallelTest(Work& work, unsigned workers) noexcept
 {
-    if (!TryAcquireSRWLockExclusive(&poolLock))
+    if (!performance::InForeground() || !TryAcquireSRWLockExclusive(&poolLock))
         return false;
 
     if (!InitOnceExecuteOnce(&initPool, &CreatePool, nullptr, nullptr))
@@ -631,6 +631,8 @@ void CALLBACK BuildRayIndexWorker(PTP_CALLBACK_INSTANCE, void* context) noexcept
 
 std::shared_ptr<RayBuild> QueueRayIndex(const Plane* planes, unsigned count) noexcept
 {
+    if (!performance::InForeground())
+        return {};
     constexpr unsigned maxBuilds = 4;
     if (rayBuilds.fetch_add(1, std::memory_order_relaxed) < maxBuilds)
     {

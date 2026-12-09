@@ -24,7 +24,7 @@ FetchContent_Declare(audio_runtime
     GIT_REPOSITORY https://github.com/sonochiwa/sa-audio-runtime.git
     GIT_TAG 482fe430b0288edd21a3c3340ed1373de088d2ae
     PATCH_COMMAND "${CMAKE_COMMAND}"
-        "-DPATCH_FILE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/audio-runtime-queue.patch"
+        "-DPATCH_FILE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/audio-runtime-resources.patch"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplyPatch.cmake"
 )
 FetchContent_MakeAvailable(audio_runtime)
@@ -102,9 +102,12 @@ if(BUILD_TESTING)
     add_executable(render_tuning_tests tests/render_tuning_tests.cpp)
     target_include_directories(render_tuning_tests PRIVATE src)
     add_test(NAME render_tuning_tests COMMAND render_tuning_tests)
+    add_executable(audio_bank_tests tests/audio_bank_tests.cpp "${audio_runtime_SOURCE_DIR}/src/sound_bank.cpp")
+    target_include_directories(audio_bank_tests PRIVATE "${audio_runtime_SOURCE_DIR}/src")
+    add_test(NAME audio_bank_tests COMMAND audio_bank_tests)
 endif()
 
-foreach(target SanAndreasPerformance stencil_tests render_tuning_tests)
+foreach(target SanAndreasPerformance stencil_tests render_tuning_tests audio_bank_tests)
     if(TARGET ${target})
         target_compile_features(${target} PRIVATE cxx_std_17)
         target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)

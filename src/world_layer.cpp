@@ -5,6 +5,7 @@
 #include "world_packets/device_route.h"
 #include "performance_mode.h"
 #include "frame_tuning.h"
+#include "grass.h"
 
 #include <windows.h>
 #include <d3d9.h>
@@ -1844,6 +1845,30 @@ __declspec(naked) void HookLods()
     }
 }
 } // namespace
+
+void ServiceFrame() noexcept
+{
+    static ULONGLONG inactiveSince = 0;
+    static bool released = false;
+    if (performance::IsEnabled() && performance::InForeground() && performance::HasCacheHeadroom())
+    {
+        inactiveSince = 0;
+        released = false;
+        return;
+    }
+    if (released)
+        return;
+    const auto now = GetTickCount64();
+    if (!inactiveSince)
+        inactiveSince = now;
+    if (!performance::IsEnabled() || !performance::HasCacheHeadroom() || now - inactiveSince >= 2000)
+    {
+        world_packets::ReleaseCache();
+        ResetLayers(nullptr);
+        grass::ReleaseCache();
+        released = true;
+    }
+}
 
 bool Install(HMODULE module) noexcept
 {

@@ -1,4 +1,5 @@
 #include "world_packets.h"
+#include "performance_mode.h"
 #include "world_packets/early_replay.h"
 #include "settings.h"
 #include "world_packets/buffer_capture.h"
@@ -91,6 +92,11 @@ struct alignas(16) Command
     unsigned slot = 0, bytes = 0, source = invalidIndex;
     alignas(16) std::byte data[112];
 };
+
+constexpr unsigned kMaxPacketBytes = 8u * 1024 * 1024;
+constexpr unsigned kPacketCacheBytes = 32u * 1024 * 1024;
+constexpr unsigned kMaxSourceVertices = 100000;
+constexpr unsigned kMaxSourceIndices = 300000;
 
 #include "world_packets/draw_sources.inl"
 #include "world_packets/matrix_palette.inl"
@@ -306,13 +312,15 @@ bool BuildPacket(Job& job)
     unsigned vertices = 0, indices = 0;
     for (auto& source : job.geometry.meshes)
     {
+        if (!performance::InForeground())
+            return false;
         std::vector<world_buffer::Vertex> decoded;
         auto& mesh = meshes.emplace_back();
         if (!source.Decode(decoded, mesh.indices))
             return false;
         vertices += static_cast<unsigned>(decoded.size());
         indices += static_cast<unsigned>(mesh.indices.size());
-        if (vertices > 100000 || indices > 300000)
+        if (vertices > kMaxSourceVertices || indices > kMaxSourceIndices)
             return false;
         mesh.vertices.reserve(decoded.size());
         std::array<float, 3> low{INFINITY, INFINITY, INFINITY}, high{-INFINITY, -INFINITY, -INFINITY};
@@ -368,6 +376,7 @@ bool BuildPacket(Job& job)
 
 class Cache
 {
+    static constexpr unsigned kEntriesPerGroup = 24;
     struct Entry
     {
         std::shared_ptr<Job> job;
@@ -406,6 +415,8 @@ class Cache
         Entry* upload = nullptr;
         for (auto& entry : entries)
         {
+            if (entry.job && entry.job->status.load(std::memory_order_acquire) == Job::Status::Unsupported)
+                MarkFailed(entry);
             if (entry.used < oldest->used)
                 oldest = &entry;
             if (entry.pass == pass && SameEntities(entry.entities, entities, count) && entry.state == state)
@@ -439,17 +450,11 @@ class Cache
                 upload->failed = upload->job->palette.Upload(device, 512 * 1024) == MatrixPalette::UploadStatus::Failed;
                 assets::excludePacketOutput = false;
                 if (upload->failed)
-                    upload->failedAt = frame_;
+                    MarkFailed(*upload);
             }
         }
         if (match)
         {
-            if (match->job && !match->failed &&
-                match->job->status.load(std::memory_order_acquire) == Job::Status::Unsupported)
-            {
-                match->failed = true;
-                match->failedAt = frame_;
-            }
             if (match->failed && frame_ - match->failedAt >= 120)
             {
                 match->failed = false;
@@ -496,28 +501,35 @@ class Cache
         active_ = nullptr;
     }
 
-    void Submit(const Command* commands, unsigned count, std::uint64_t sourceEpoch)
+    void Submit(const Command* commands, unsigned count, std::uint64_t sourceEpoch) noexcept
     {
-        auto job = std::make_shared<Job>();
-        job->initial = active_->state;
-        job->pass = active_->pass;
-        job->commands.assign(commands, commands + count);
-        if (!job->geometry.Freeze(job->initial.bindings, job->commands))
+        try
         {
-            active_->failed = true;
-            active_->failedAt = frame_;
-            return;
+            auto job = std::make_shared<Job>();
+            job->initial = active_->state;
+            job->pass = active_->pass;
+            job->commands.assign(commands, commands + count);
+            if (!job->geometry.Freeze(job->initial.bindings, job->commands))
+            {
+                MarkFailed(*active_);
+                return;
+            }
+            if (assets::SourceBuffers().Epoch() != sourceEpoch)
+                return;
+            TrimForCapture();
+            if (!worker_.joinable())
+                worker_ = std::thread([this] { Work(); });
+            {
+                std::lock_guard held(lock_);
+                active_->job = job;
+                pending_ = std::move(job);
+            }
+            ready_.notify_one();
         }
-        if (assets::SourceBuffers().Epoch() != sourceEpoch)
-            return;
-        if (!worker_.joinable())
-            worker_ = std::thread([this] { Work(); });
-        active_->job = job;
+        catch (const std::exception&)
         {
-            std::lock_guard held(lock_);
-            pending_ = std::move(job);
+            MarkFailed(*active_);
         }
-        ready_.notify_one();
     }
 
     void Clear() noexcept
@@ -528,6 +540,40 @@ class Cache
     }
 
   private:
+    void MarkFailed(Entry& entry) noexcept
+    {
+        entry.job.reset();
+        entry.failed = true;
+        entry.failedAt = frame_;
+    }
+
+    void TrimForCapture() noexcept
+    {
+        // Only one capture can be in flight. Reserve room for its largest
+        // possible payload before submitting it to the worker.
+        std::array<Entry*, 2 * kEntriesPerGroup> retained{};
+        unsigned count = 0, bytes = 0;
+        for (auto* entries : {&opaqueEntries_, &alphaEntries_})
+        {
+            for (auto& entry : *entries)
+            {
+                if (!entry.job || entry.job->status.load(std::memory_order_acquire) != Job::Status::Prepared)
+                    continue;
+                retained[count++] = &entry;
+                bytes += entry.job->palette.PayloadBytes();
+            }
+        }
+        if (bytes <= kPacketCacheBytes - kMaxPacketBytes)
+            return;
+        std::sort(retained.begin(), retained.begin() + count,
+                  [](const Entry* a, const Entry* b) { return a->used < b->used; });
+        for (unsigned i = 0; bytes > kPacketCacheBytes - kMaxPacketBytes; ++i)
+        {
+            bytes -= retained[i]->job->palette.PayloadBytes();
+            retained[i]->job.reset();
+        }
+    }
+
     bool WorkerAvailable()
     {
         std::lock_guard held(lock_);
@@ -550,7 +596,7 @@ class Cache
             {
                 auto& mirror = assets::SourceBuffers();
                 const auto& dependencies = job->geometry.dependencies;
-                if (!mirror.Current(dependencies))
+                if (!performance::InForeground() || !mirror.Current(dependencies))
                     result = Job::Status::Obsolete;
                 else if (job->geometry.Capture(job->initial.bindings, job->commands))
                 {
@@ -573,8 +619,8 @@ class Cache
         }
     }
 
-    std::array<Entry, 24> opaqueEntries_;
-    std::array<Entry, 24> alphaEntries_;
+    std::array<Entry, kEntriesPerGroup> opaqueEntries_;
+    std::array<Entry, kEntriesPerGroup> alphaEntries_;
     Entry* active_ = nullptr;
     unsigned frame_ = ~0u;
     std::uint64_t clock_ = 0;
@@ -611,9 +657,13 @@ class Recorder
     }
     void Reset() noexcept
     {
+        ReleaseCache();
+        usable_ = false;
+    }
+    void ReleaseCache() noexcept
+    {
         Interrupt();
         cache_.Clear();
-        usable_ = false;
     }
     bool Usable() const noexcept
     {
@@ -689,15 +739,7 @@ class Recorder
         {
             Flush(commands_.data(), cursor_);
             if (cursor_ && epoch_ == assets::SourceBuffers().Epoch())
-            {
-                try
-                {
-                    cache_.Submit(commands_.data(), cursor_, epoch_);
-                }
-                catch (const std::exception&)
-                {
-                }
-            }
+                cache_.Submit(commands_.data(), cursor_, epoch_);
         }
         else if (mode == Mode::Replay)
         {
@@ -1199,6 +1241,13 @@ void BeginFrame(unsigned frame) noexcept
 {
     runtime->BeginFrame(frame);
 }
+
+void ReleaseCache() noexcept
+{
+    if (runtime)
+        runtime->ReleaseCache();
+}
+
 bool BeginRange(const void* const* entities, unsigned count, Pass pass, ReadReplayInputs readInputs) noexcept
 {
     return deviceRoute.CallbacksIdle() && runtime->Begin(entities, count, pass, readInputs);

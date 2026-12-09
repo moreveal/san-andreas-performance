@@ -11,5 +11,7 @@ inline bool IsEnabled() noexcept
     return enabled != 0;
 }
 
-void PollShortcut() noexcept;
+bool InForeground() noexcept;
+bool HasCacheHeadroom() noexcept;
+void BeginFrame() noexcept;
 } // namespace performance

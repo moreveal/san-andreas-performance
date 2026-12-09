@@ -95,6 +95,7 @@ class MatrixPalette
     std::vector<SlotVertex> stagingVertices_;
     std::vector<std::uint32_t> stagingIndices_;
     unsigned verticesUploaded_ = 0, indicesUploaded_ = 0;
+    unsigned payloadBytes_ = 0;
     bool uploadComplete_ = false;
     unsigned matrixSlots_ = 1, textureSlots_ = 1;
 
@@ -102,6 +103,10 @@ class MatrixPalette
     bool Ready() const noexcept
     {
         return uploadComplete_;
+    }
+    unsigned PayloadBytes() const noexcept
+    {
+        return payloadBytes_;
     }
     ~MatrixPalette()
     {
@@ -121,6 +126,7 @@ class MatrixPalette
         stagingVertices_.clear();
         stagingIndices_.clear();
         verticesUploaded_ = indicesUploaded_ = 0;
+        payloadBytes_ = 0;
         uploadComplete_ = false;
         matrixSlots_ = textureSlots_ = 1;
         ops_.clear();
@@ -272,8 +278,25 @@ class MatrixPalette
         std::vector<unsigned> nextTexture(textures_.size());
         auto& vertices = stagingVertices_;
         auto& indices = stagingIndices_;
-        vertices.reserve(180000);
-        indices.reserve(300000);
+        unsigned vertexCount = 0, indexCount = 0;
+        for (const auto& group : groups_)
+        {
+            for (const auto& draw : group.draws)
+            {
+                const auto& source = sources[draw.mesh];
+                const auto bytes = source.vertices.size() * sizeof(SlotVertex) +
+                                   source.indices.size() * sizeof(std::uint32_t);
+                if (bytes > kMaxPacketBytes - payloadBytes_)
+                    return false;
+                payloadBytes_ += static_cast<unsigned>(bytes);
+                vertexCount += static_cast<unsigned>(source.vertices.size());
+                indexCount += static_cast<unsigned>(source.indices.size());
+            }
+        }
+        if (!vertexCount || !indexCount)
+            return false;
+        vertices.reserve(vertexCount);
+        indices.reserve(indexCount);
         for (unsigned g = 0; g < groups_.size(); ++g)
         {
             auto& group = groups_[g];
@@ -362,8 +385,6 @@ class MatrixPalette
             group.count = unsigned(vertices.size()) - group.minimum;
         }
 
-        if (vertices.empty() || indices.empty() || vertices.size() > 1000000u || indices.size() > 3000000u)
-            return false;
         return true;
     }
 

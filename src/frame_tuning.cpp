@@ -11,21 +11,6 @@ namespace
 Selector selection;
 bool sampling = false;
 
-bool GameInForeground() noexcept
-{
-    static HWND lastWindow = nullptr;
-    static bool focused = false;
-    const auto window = GetForegroundWindow();
-    if (window != lastWindow)
-    {
-        DWORD owner = 0;
-        GetWindowThreadProcessId(window, &owner);
-        focused = owner == GetCurrentProcessId();
-        lastWindow = window;
-    }
-    return focused;
-}
-
 double TickMilliseconds() noexcept
 {
     LARGE_INTEGER frequency{};
@@ -50,7 +35,8 @@ void BeginFrame() noexcept
                                        settings.PresentationInterval};
     LARGE_INTEGER now{};
     const bool running =
-        performance::IsEnabled() && device && scale && GameInForeground() && QueryPerformanceCounter(&now);
+        performance::IsEnabled() && performance::InForeground() && performance::HasCacheHeadroom() && device &&
+        scale && QueryPerformanceCounter(&now);
     if (device != previousDevice || mode != previousMode)
     {
         selection = Selector{};

@@ -740,4 +740,14 @@ int __cdecl NextRandom() noexcept
     *seed = *seed * 214013u + 2531011u;
     return static_cast<int>((*seed >> 16) & 0x7FFFu);
 }
+
+void ReleaseCache() noexcept
+{
+    if (resources)
+    {
+        delete resources;
+        resources = nullptr;
+        assets::Watch(kGrass, nullptr, 0);
+    }
+}
 } // namespace grass

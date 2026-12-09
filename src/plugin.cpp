@@ -87,6 +87,7 @@ constexpr auto kWorldScratchRva = 0x86A178;
 constexpr auto kSunRva = 0x4D5244;
 std::uintptr_t nativeEdge = 0;
 std::uintptr_t spriteInitTarget = 0;
+HMODULE audioModule = nullptr;
 bool edgeCompatible = false;
 
 template <std::size_t Size>
@@ -498,7 +499,7 @@ bool __cdecl ProcessHook(void* camera) noexcept
 {
     const auto original = reinterpret_cast<Process>(imageBase + kProcessRva);
     ValidateShadowEdges();
-    if (!performance::IsEnabled() || !edgeCompatible || frame)
+    if (!performance::IsEnabled() || !performance::InForeground() || !edgeCompatible || frame)
         return original(camera);
 
     InitOnceExecuteOnce(&workerSetup, ConfigureWorkers, nullptr, nullptr);
@@ -599,7 +600,13 @@ bool NativePlacementMatches() noexcept;
 
 void __cdecl ServiceFrame() noexcept
 {
-    performance::PollShortcut();
+    performance::BeginFrame();
+    if (audioModule && performance::InForeground())
+    {
+        StartAudioRuntime(audioModule);
+        audioModule = nullptr;
+    }
+    world_layer::ServiceFrame();
     frame_tuning::BeginFrame();
     static const bool shadowSlotsInitialized = [] {
         stencil::InstallStaticShadowSlots();
@@ -1387,6 +1394,7 @@ void Install(HMODULE module) noexcept
         {
             spriteInitTarget = frameTarget;
             RedirectCall(kSpriteInitCall, &SpriteInitHook);
+            audioModule = module;
             InstallPrelight();
             InstallWorldScanReset();
             InstallPlacementTrigonometry();
@@ -1477,9 +1485,6 @@ bool crowd::NativePruneStillMatches() noexcept
 BOOL WINAPI DllMain(HMODULE module, DWORD reason, LPVOID)
 {
     if (reason == DLL_PROCESS_ATTACH)
-    {
         Install(module);
-        StartAudioRuntime(module);
-    }
     return TRUE;
 }

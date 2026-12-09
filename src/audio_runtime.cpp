@@ -67,13 +67,6 @@ void StartAudioRuntime(HMODULE module) noexcept
         (signature != runtime::kGame10UsCompactSignature && signature != runtime::kGame10UsHoodlumSignature))
         return;
 
-    // The sound hooks and the playback thread can both outlive the loader's reference.
-    HMODULE pinned = nullptr;
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-                            reinterpret_cast<LPCWSTR>(module), &pinned))
-        return;
-
-    // Bootstrap waits until the Windows loader releases its lock before running.
     if (HANDLE worker = CreateThread(nullptr, 0, &StartAudioWorker, module, 0, nullptr))
         CloseHandle(worker);
 }

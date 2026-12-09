@@ -101,7 +101,8 @@ bool DenseEnough() noexcept
 
 bool __cdecl TryReset() noexcept
 {
-    if (!performance::IsEnabled() || GetCurrentThreadId() != gameThread.load(std::memory_order_relaxed) ||
+    if (!performance::IsEnabled() || !performance::InForeground() ||
+        GetCurrentThreadId() != gameThread.load(std::memory_order_relaxed) ||
         !workersReady || !NativeResetStillMatches() || !DenseEnough())
         return false;
 

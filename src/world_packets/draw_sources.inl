@@ -103,6 +103,8 @@ struct MirroredSources
             IndexedTuple draw;
         };
         std::vector<View> unique;
+        unsigned verticesLeft = kMaxSourceVertices;
+        unsigned indicesLeft = kMaxSourceIndices;
         auto& mirror = world_layer::assets::SourceBuffers();
         for (auto& command : commands)
         {
@@ -117,6 +119,12 @@ struct MirroredSources
             command.source = static_cast<unsigned>(found - unique.begin());
             if (found != unique.end())
                 continue;
+            const auto vertices = std::get<3>(draw);
+            const auto triangles = std::get<5>(draw);
+            if (vertices > verticesLeft || triangles > indicesLeft / 3)
+                return false;
+            verticesLeft -= vertices;
+            indicesLeft -= triangles * 3;
             const auto* format = Find(formats_, current.indices);
             const auto* layout = Find(layouts_, current.declaration);
             auto& mesh = meshes.emplace_back();
