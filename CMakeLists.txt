@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(SanAndreasPerformance VERSION 1.1 LANGUAGES C CXX RC)
+project(SanAndreasPerformance VERSION 1.2 LANGUAGES C CXX RC)
 
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "X86")
     message(FATAL_ERROR "Build with the MSVC x86 toolchain (Win32).")
