@@ -1,3 +1,5 @@
+#include "features.h"
+#include "profile.h"
 #include "samp_text.h"
 
 #include "performance_mode.h"
@@ -365,6 +367,8 @@ template <class Char>
 int CachedDraw(DrawTextMethod<Char> native, Font* font, Sprite* sprite, const Char* text, int length, RECT* rect,
                DWORD flags, D3DCOLOR color, const void* caller) noexcept
 {
+    SAP_TIME(Text);
+    SAP_COUNT(TextCalls);
     const auto original = [&] { return native(font, sprite, text, length, rect, flags, color); };
     const bool measure = (flags & DT_CALCRECT) != 0;
     if (!performance::IsEnabled() || insideHook || !sampImage.Contains(caller) || !text || !rect ||
@@ -411,6 +415,8 @@ int CachedDraw(DrawTextMethod<Char> native, Font* font, Sprite* sprite, const Ch
     if (hit.font == font && hit.flags == flags && hit.length == length && hit.wide == wide &&
         std::memcmp(&hit.keyRect, &key, sizeof(RECT)) == 0 && std::string_view(hit.text) == bytes)
     {
+        SAP_COUNT(TextHits);
+        features::UsedOnce(features::Text);
         for (const auto& glyph : hit.glyphs)
         {
             auto position = glyph.position;
@@ -515,5 +521,6 @@ void InstallTextCache() noexcept
     DWORD unused = 0;
     VirtualProtect(table + 2, 16 * sizeof(void*), protection, &unused);
     installed = true;
+    features::Set(features::Text);
 }
 } // namespace samp

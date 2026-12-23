@@ -1,3 +1,6 @@
+#include "features.h"
+#include "menu.h"
+#include "profile.h"
 #include "presentation.h"
 
 #include "performance_mode.h"
@@ -11,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <cwchar>
 #include <memory>
@@ -99,6 +103,8 @@ void Drain() noexcept
 {
     if (!queue.pending || queue.waiting)
         return;
+    SAP_TIME(Wait);
+    SAP_COUNT(WaitCalls);
     queue.waiting = true;
     for (;;)
     {
@@ -156,6 +162,7 @@ HRESULT WINAPI Present(IDirect3DDevice9* device, const RECT* source, const RECT*
         queue.pending = false;
         return queue.native(device, source, destination, window, dirty);
     }
+    features::UsedOnce(features::Present);
     return D3D_OK;
 }
 
@@ -335,6 +342,7 @@ void BindDevice(IDirect3DDevice9* game) noexcept
     if (!driverHooked)
         return;
     queue.device = device;
+    features::Set(features::Present);
     queue.gameDevice = game;
     queue.table = table;
     queue.window = window;
@@ -344,6 +352,8 @@ void BindDevice(IDirect3DDevice9* game) noexcept
 
 BOOL ShowRaster(const ShowHook& hook, void* raster, int display, char flags) noexcept
 {
+    SAP_TIME(Show);
+    SAP_COUNT(ShowCalls);
     if (GetCurrentThreadId() != creationThread.load(std::memory_order_relaxed))
         return hook.get_trampoline()(raster, display, flags);
     auto* device = Game<IDirect3DDevice9*>(kDevice);
@@ -369,10 +379,17 @@ BOOL ShowRaster(const ShowHook& hook, void* raster, int display, char flags) noe
             retry = kWarmupFrames;
         }
     }
+    if (sap_menu::open)
+    {
+        Drain();
+        sap_menu::Draw(device);
+    }
     const auto showing = queue.showing;
     queue.showing = true;
     const auto result = hook.get_trampoline()(raster, display, flags);
     queue.showing = showing;
+    if (result && !showing)
+        sap_menu::GameFrameShown();
     return result;
 }
 
@@ -386,9 +403,10 @@ void DrainBeforeShutdown(const LifecycleHook& hook)
     hook.get_trampoline()();
 }
 
+
 void SetCreateFlags(const kthook::kthook_naked& hook)
 {
-    const auto& settings = Game<D3DPRESENT_PARAMETERS>(kParameters);
+    auto& settings = Game<D3DPRESENT_PARAMETERS>(kParameters);
     if (!settings.Windowed || settings.SwapEffect != D3DSWAPEFFECT_DISCARD)
         return;
     backendModule = SystemD3D9();
@@ -428,6 +446,30 @@ void SetCreateFlags(const kthook::kthook_naked& hook)
     hook.get_context().eax |= D3DCREATE_MULTITHREADED;
 }
 } // namespace
+
+// Use the same RenderWare boundary on DXVK and fullscreen without enabling
+// the system-D3D9 presentation queue or changing creation flags.
+bool InstallMenu() noexcept
+{
+    if (showInstalled)
+        return true;
+    constexpr unsigned char show[] = {0xA1, 0x54, 0x7C, 0xC9, 0x00, 0x85, 0xC0, 0x74, 0x18};
+    if (route::Region(reinterpret_cast<void*>(kShowRaster), sizeof(show), true) != GetModuleHandleW(nullptr) ||
+        std::memcmp(reinterpret_cast<void*>(kShowRaster), show, sizeof(show)))
+        return false;
+    try
+    {
+        auto present = std::make_unique<ShowHook>(kShowRaster, &ShowRaster, false);
+        if (!present->install())
+            return false;
+        present.release();
+        backendModule = nullptr;
+        showInstalled = true;
+        creationThread.store(GetCurrentThreadId(), std::memory_order_relaxed);
+        return true;
+    }
+    catch (...) { return false; }
+}
 
 bool PrepareModeChange() noexcept
 {

@@ -1,3 +1,7 @@
+#include "world_compat.h"
+#include "features.h"
+#include "menu.h"
+#include "profile.h"
 #include "world_packets.h"
 #include "performance_mode.h"
 #include "world_packets/early_replay.h"
@@ -26,6 +30,7 @@ namespace world_packets
 {
 namespace
 {
+#define SAP_PACKET_STAGE(stage) ((void)0)
 namespace assets = world_layer::assets;
 using assets::Pass;
 
@@ -108,7 +113,7 @@ constexpr std::array observedRender{D3DRS_ALPHABLENDENABLE, D3DRS_ZENABLE,
                                     D3DRS_FOGVERTEXMODE,    D3DRS_FOGSTART,
                                     D3DRS_FOGEND,           D3DRS_FOGDENSITY,
                                     D3DRS_FOGCOLOR,         D3DRS_RANGEFOGENABLE,
-                                    D3DRS_SHADEMODE,        D3DRS_COLORWRITEENABLE,
+                                    D3DRS_SHADEMODE,        D3DRS_COLORWRITEENABLE, D3DRS_SRGBWRITEENABLE,
                                     D3DRS_VERTEXBLEND,      D3DRS_INDEXEDVERTEXBLENDENABLE, D3DRS_FILLMODE};
 constexpr std::array alphaRender{D3DRS_SRCBLEND, D3DRS_DESTBLEND, D3DRS_BLENDOP, D3DRS_SEPARATEALPHABLENDENABLE};
 constexpr std::array observedStage{
@@ -158,8 +163,14 @@ struct StateKey
             valid &= SUCCEEDED(device->GetSamplerState(0, static_cast<D3DSAMPLERSTATETYPE>(i), &material.sampler[i]));
         for (unsigned i = 0; i < softRenderCount; ++i)
             valid &= SUCCEEDED(device->GetRenderState(softRender[i], &material.render[i]));
+        static_assert(softRender[1] == D3DRS_LIGHTING);
         for (auto state : observedRender)
-            valid &= SUCCEEDED(device->GetRenderState(state, &render[state]));
+        {
+            if (state == D3DRS_LIGHTING)
+                render[state] = material.render[1];
+            else if (FAILED(device->GetRenderState(state, &render[state])))
+                return false;
+        }
         if (pass == Pass::Alpha)
             for (auto state : alphaRender)
                 valid &= SUCCEEDED(device->GetRenderState(state, &render[state]));
@@ -239,6 +250,8 @@ bool KnownDrawState(const Job& job) noexcept
     auto render = job.initial.render;
     auto stages = job.initial.textureStage;
     auto* image = job.initial.material.texture;
+    static_assert(D3DSAMP_SRGBTEXTURE < samplerCount);
+    DWORD srgbRead = job.initial.material.sampler[D3DSAMP_SRGBTEXTURE];
     for (const auto& command : job.commands)
     {
         if (command.slot == State)
@@ -247,6 +260,12 @@ bool KnownDrawState(const Job& job) noexcept
             const auto index = static_cast<unsigned>(std::get<0>(state));
             if (index < render.size())
                 render[index] = std::get<1>(state);
+        }
+        else if (command.slot == Sampler)
+        {
+            const auto& [slot, kind, value] = *reinterpret_cast<const SetSampler*>(command.data);
+            if (!slot && kind == D3DSAMP_SRGBTEXTURE)
+                srgbRead = value;
         }
         else if (command.slot == Texture)
         {
@@ -274,6 +293,9 @@ bool KnownDrawState(const Job& job) noexcept
         else if (command.slot == Indexed)
         {
             const bool transparency = job.pass == Pass::Alpha;
+            // The packet shader is only validated for the stock colour path.
+            if (srgbRead || render[D3DRS_SRGBWRITEENABLE])
+                return false;
             if ((!transparency && (render[D3DRS_ALPHABLENDENABLE] || !render[D3DRS_ZWRITEENABLE])) ||
                 render[D3DRS_STENCILENABLE] || render[D3DRS_ZENABLE] != D3DZB_TRUE ||
                 render[D3DRS_ZFUNC] != D3DCMP_LESSEQUAL || render[D3DRS_COLORWRITEENABLE] != 15 ||
@@ -301,10 +323,14 @@ bool KnownDrawState(const Job& job) noexcept
     return true;
 }
 
-bool BuildPacket(Job& job)
+bool BuildPacket(Job& job, world_buffer::StaticMeshes& geometry)
 {
     if (!KnownDrawState(job))
+    {
+        SAP_PACKET_STAGE("packet_draw_state_rejected");
         return false;
+    }
+    SAP_PACKET_STAGE("packet_draw_state_accepted");
     std::vector<MeshSource> meshes;
     std::vector<MeshBounds> bounds;
     meshes.reserve(job.geometry.meshes.size());
@@ -316,8 +342,14 @@ bool BuildPacket(Job& job)
             return false;
         std::vector<world_buffer::Vertex> decoded;
         auto& mesh = meshes.emplace_back();
-        if (!source.Decode(decoded, mesh.indices))
+        bool reused = false;
+        if (!geometry.Decode(source, decoded, mesh.indices, reused))
             return false;
+        if (reused && !sap_menu::meshReuse.load(std::memory_order_relaxed))
+        {
+            sap_menu::meshReuse.store(true, std::memory_order_relaxed);
+            SAP_PACKET_STAGE("static_mesh_reused");
+        }
         vertices += static_cast<unsigned>(decoded.size());
         indices += static_cast<unsigned>(mesh.indices.size());
         if (vertices > kMaxSourceVertices || indices > kMaxSourceIndices)
@@ -399,6 +431,24 @@ class Cache
         }
     }
 
+    // The first appearance of a range cannot hit. Record a cheap hint
+    // without querying the device. Never authorize replay from a hint.
+    bool WorthReading(const void* const* list, unsigned size, Pass pass) noexcept
+    {
+        if (!size) return false;
+        unsigned hash = static_cast<unsigned>(pass);
+        for (unsigned i = 0; i < size; ++i)
+            hash = (hash ^ (reinterpret_cast<std::uintptr_t>(list[i]) >> 2)) * 16777619u;
+        auto& hint = hints_[hash >> 23];
+        const bool recent = hint.hash == hash && frame_ - hint.frame <= 32;
+        hint = {hash, frame_};
+        if (recent) return true;
+        const auto& group = pass == Pass::Alpha ? alphaEntries_ : opaqueEntries_;
+        return std::any_of(group.begin(), group.end(), [&](const Entry& entry) {
+            return entry.job && entry.pass == pass && SameEntities(entry.entities, list, size);
+        });
+    }
+
     enum class Result
     {
         Stock,
@@ -408,6 +458,7 @@ class Cache
     Result Select(IDirect3DDevice9* device, const void* const* entities, unsigned count, Pass pass,
                   const StateKey& state)
     {
+        SAP_TIME(Select);
         active_ = nullptr;
         auto& entries = pass == Pass::Alpha ? alphaEntries_ : opaqueEntries_;
         Entry* oldest = &entries.front();
@@ -460,7 +511,7 @@ class Cache
                 match->failed = false;
                 match->job.reset();
             }
-            const auto repeated = match->frame + 1 == frame_;
+            const auto repeated = match->frame != frame_;
             match->frame = frame_;
             match->used = ++clock_;
             if (match->job && !match->failed &&
@@ -484,6 +535,13 @@ class Cache
         oldest->used = ++clock_;
         oldest->pass = pass;
         oldest->failed = false;
+        // A repeated entity list can start a fresh capture even if the
+        // preceding draw left a different initial state. Replay still checks it.
+        if (WorkerAvailable())
+        {
+            active_ = oldest;
+            return Result::Capture;
+        }
         return Result::Stock;
     }
 
@@ -511,6 +569,7 @@ class Cache
             job->commands.assign(commands, commands + count);
             if (!job->geometry.Freeze(job->initial.bindings, job->commands))
             {
+                SAP_PACKET_STAGE("packet_freeze_rejected");
                 MarkFailed(*active_);
                 return;
             }
@@ -535,6 +594,7 @@ class Cache
     void Clear() noexcept
     {
         active_ = nullptr;
+        hints_ = {};
         opaqueEntries_ = {};
         alphaEntries_ = {};
     }
@@ -600,11 +660,16 @@ class Cache
                     result = Job::Status::Obsolete;
                 else if (job->geometry.Capture(job->initial.bindings, job->commands))
                 {
-                    if (BuildPacket(*job))
+                    if (BuildPacket(*job, geometry_))
+                    {
+                        SAP_PACKET_STAGE("packet_prepared");
                         result = Job::Status::Prepared;
+                    }
                 }
                 else if (!mirror.Current(dependencies))
                     result = Job::Status::Obsolete;
+                else
+                    SAP_PACKET_STAGE("packet_buffer_capture_failed");
             }
             catch (const std::bad_alloc&)
             {
@@ -619,6 +684,9 @@ class Cache
         }
     }
 
+    struct Hint { unsigned hash, frame; };
+    std::array<Hint, 512> hints_{};
+    world_buffer::StaticMeshes geometry_;
     std::array<Entry, kEntriesPerGroup> opaqueEntries_;
     std::array<Entry, kEntriesPerGroup> alphaEntries_;
     Entry* active_ = nullptr;
@@ -634,6 +702,13 @@ class Cache
 class Recorder;
 thread_local Recorder* recorder = nullptr;
 void ResourceWrite() noexcept;
+
+void RecordPlayback(Pass pass) noexcept
+{
+    features::UsedOnce(features::Packets);
+    if (assets::FullObservation()) features::UsedOnce(features::Assets);
+    features::UsedOnce(pass == Pass::Lod ? features::Lod : pass == Pass::Alpha ? features::Alpha : features::Visible);
+}
 
 class Recorder
 {
@@ -673,17 +748,36 @@ class Recorder
     bool Begin(const void* const* entities, unsigned count, Pass pass, ReadReplayInputs readInputs) noexcept
     {
         StateKey state;
-        if (recorder || !usable_ || !state.Read(device_, pass))
+        SAP_EVENT(BeginJob);
+        SAP_COUNT(Ranges);
+        if (!cache_.WorthReading(entities, count, pass))
+        {
+            SAP_EVENT(Stock);
             return false;
+        }
+        {
+            SAP_TIME(State);
+            if (recorder || !usable_ || !state.Read(device_, pass))
+            {
+                SAP_EVENT(StateSkip);
+                return false;
+            }
+        }
         cursor_ = 0;
         armEarly_ = false;
         try
         {
             const auto selected = cache_.Select(device_, entities, count, pass, state);
             if (selected == Cache::Result::Stock)
+            {
+                SAP_EVENT(Stock);
                 return false;
+            }
             if (selected == Cache::Result::Replay)
             {
+                SAP_EVENT(Matched);
+                SAP_PACKET_STAGE("packet_matched");
+                SAP_COUNT(Replay);
                 const auto version = assets::Current(pass);
                 lease_.emplace(pass, version.content);
                 if (!*lease_ || !assets::SourceBuffers().Current(cache_.Selected().geometry.dependencies))
@@ -703,6 +797,17 @@ class Recorder
                             [&](bool& started) { usable_ = SUCCEEDED(job.palette.Play(device_, started)); },
                             [&] { (*known)->after.Restore(NativeStateAt); });
                         lease_.reset();
+                        if (consumed)
+                        {
+                            SAP_COUNT(Early);
+                            if (usable_)
+                            {
+                                SAP_EVENT(Fast);
+                                SAP_PACKET_STAGE("packet_early_played");
+                                features::UsedOnce(features::Early);
+                                RecordPlayback(pass);
+                            }
+                        }
                         return consumed;
                     }
                     armEarly_ = true;
@@ -711,6 +816,8 @@ class Recorder
             }
             else
             {
+                SAP_EVENT(CaptureJob);
+                SAP_COUNT(Capture);
                 mode_ = Mode::Capture;
                 epoch_ = assets::SourceBuffers().Epoch();
                 Retain(state.material.texture);
@@ -738,6 +845,7 @@ class Recorder
         if (mode == Mode::Capture)
         {
             Flush(commands_.data(), cursor_);
+            SAP_PACKET_STAGE("packet_capture_finished");
             if (cursor_ && epoch_ == assets::SourceBuffers().Epoch())
                 cache_.Submit(commands_.data(), cursor_, epoch_);
         }
@@ -747,7 +855,19 @@ class Recorder
             bool started = false;
             if (cursor_ == job.commands.size() && assets::SourceBuffers().Current(job.geometry.dependencies))
             {
+                SAP_PACKET_STAGE("packet_play_begin");
                 const auto result = job.palette.Play(device_, started);
+                if (started)
+                {
+                    SAP_COUNT(Played);
+                    if (SUCCEEDED(result))
+                    {
+                        SAP_EVENT(Normal);
+                        SAP_PACKET_STAGE("packet_normal_played");
+                        features::UsedOnce(features::Replay);
+                        RecordPlayback(job.pass);
+                    }
+                }
                 if (FAILED(result))
                     usable_ = false;
                 else if (started && armEarly_)
@@ -771,7 +891,10 @@ class Recorder
         const auto mode = mode_;
         Disarm();
         if (mode == Mode::Capture)
+        {
+            SAP_PACKET_STAGE("packet_capture_interrupted");
             Flush(commands_.data(), cursor_);
+        }
         else if (mode == Mode::Replay)
         {
             Flush(cache_.Selected().commands.data(), cursor_);
@@ -1099,10 +1222,10 @@ void RemoveDeviceCommands() noexcept
 
 void ResetDevice(void*) noexcept
 {
+    // Reset keeps the COM device and its method table. Only discard
+    // device-dependent jobs here. Available revalidates the whole route.
     if (runtime)
-        runtime->Reset();
-    assets::StopBufferCapture();
-    RemoveDeviceCommands();
+        runtime->ReleaseCache();
     resetLayers(nullptr);
 }
 
@@ -1122,6 +1245,7 @@ void PrepareDevice(IDirect3DDevice9* gameDevice) noexcept
     // The packet shader and fixed-function emulation were checked on DXVK.
     if (runtime)
         return;
+    features::Set(features::Packets, features::Unavailable);
     auto* device = deviceRoute.Resolve(gameDevice);
     auto** table = device_route::Methods(device);
     if (!table)
@@ -1163,6 +1287,9 @@ void PrepareDevice(IDirect3DDevice9* gameDevice) noexcept
     }
     // The plugin is pinned. The worker and recorder have process lifetime.
     runtime = pending.release();
+    features::Set(features::Replay, features::Waiting);
+    features::Set(features::Early, assets::FullObservation() ? features::Waiting : features::Blocked);
+    features::Set(features::Packets);
 }
 
 constexpr std::uintptr_t kBootstrap = 0x7F6858;
@@ -1189,8 +1316,14 @@ __declspec(naked) void BeforeVertexManager()
 
 bool Install(HMODULE module, assets::ResetObserver reset) noexcept
 {
-    if (settings::Read(module, L"World", L"PacketRenderer") == 0)
+    // Recording intercepts every draw, even when no packet can be replayed.
+    // Keep that cost and the device method hooks out of the default installation.
+    if (settings::Read(module, L"World", L"PacketRenderer") != 1)
+    {
+        for (auto id : {features::Packets, features::Replay, features::Early, features::Alpha})
+            features::Set(id, features::Disabled);
         return false;
+    }
     if (reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) != 0x400000)
         return false;
     constexpr unsigned char expected[]{0xe8, 0x02, 0x59, 0xcd, 0xff, 0xe8, 0x2d, 0x4c,
@@ -1220,17 +1353,39 @@ bool Install(HMODULE module, assets::ResetObserver reset) noexcept
     return true;
 }
 
+bool Recording() noexcept
+{
+    return runtime != nullptr;
+}
+
 bool Available(IDirect3DDevice9* device, device_route::Regions& memory) noexcept
 {
     if (!runtime || !deviceTable)
+    {
+        SAP_EVENT(NoRecorder);
         return false;
+    }
+    if (!assets::ResetReady())
+    {
+        SAP_EVENT(ResetPending);
+        return false;
+    }
     auto* backend = runtime->Device();
-    if (runtime->Usable() && (deviceRoute.Intact(device, backend, memory) || deviceRoute.Resolve(device) == backend) &&
-        device_route::BackendTableIntact(backend, deviceTable, memory) && assets::HooksIntact(memory) &&
+    const bool valid = runtime->Usable() && (deviceRoute.Intact(device, backend, memory) || deviceRoute.Resolve(device) == backend) &&
+        device_route::BackendTableIntact(backend, deviceTable, memory) &&
         assets::DeviceHooksIntact(backend) && std::all_of(hooks.begin(), hooks.end(), [](const auto& hook) {
             return deviceTable[hook.index] == hook.replacement;
-        }))
-        return deviceRoute.CallbacksIdle(memory);
+        });
+    if (valid)
+    {
+        if (deviceRoute.CallbacksIdle(memory))
+            return true;
+        SAP_EVENT(CallbacksBusy);
+        return false;
+    }
+    SAP_EVENT(RouteLost);
+    for (auto id : {features::Packets, features::Replay, features::Early})
+        features::Set(id, features::Unavailable);
     runtime->Reset();
     assets::StopBufferCapture();
     RemoveDeviceCommands();
@@ -1250,7 +1405,16 @@ void ReleaseCache() noexcept
 
 bool BeginRange(const void* const* entities, unsigned count, Pass pass, ReadReplayInputs readInputs) noexcept
 {
-    return deviceRoute.CallbacksIdle() && runtime->Begin(entities, count, pass, readInputs);
+    const bool valid = runtime && deviceTable && assets::ResetReady() && runtime->Usable() && deviceRoute.CallbacksIdle();
+    const auto mode = world_compat::Choose(valid, valid && readInputs && assets::HooksIntact());
+    if (mode == world_compat::Mode::Stock)
+        return false;
+    // Loss of an observer never authorizes skipping the native render callback.
+    // Recorder::CommandFor compares each payload and Finish rechecks the
+    // mirrored buffer lifetimes and revisions immediately before submission.
+    if (mode == world_compat::Mode::VerifiedCommands)
+        readInputs = nullptr;
+    return runtime->Begin(entities, count, pass, readInputs);
 }
 
 void EndRange() noexcept

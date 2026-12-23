@@ -1,3 +1,4 @@
+#include "features.h"
 #include "samp_objects.h"
 #include "performance_mode.h"
 
@@ -76,6 +77,7 @@ const void* FindAttachment(const LookupHook& hook, const void* pool, const void*
     if (last < 0)
         return nullptr;
 
+    features::UsedOnce(features::Attach);
     const auto one = _mm_set1_epi32(1);
     const unsigned count = static_cast<unsigned>(last) + 1;
     const auto* active = reinterpret_cast<const __m128i*>(static_cast<const unsigned char*>(pool) + kRemoteActive);
@@ -131,6 +133,7 @@ void InstallAttachmentLookup(std::uintptr_t address) noexcept
     std::memcpy(installedEntry.data(), code, installedEntry.size());
     FlushInstructionCache(GetCurrentProcess(), code, installedEntry.size());
     patchedEntry = address;
+    features::Set(features::Attach);
     // The ASI is pinned and both the entry jump and its trampoline live until exit.
     hook.release();
 }

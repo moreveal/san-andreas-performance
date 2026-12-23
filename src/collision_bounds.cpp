@@ -1,3 +1,4 @@
+#include "features.h"
 #include "collision.h"
 #include "performance_mode.h"
 
@@ -76,6 +77,7 @@ const TrigPair* __fastcall FindTrig(std::uint32_t heading) noexcept
         pair->heading = heading;
         pair->control = control;
     }
+    features::UsedOnce(features::Placement);
     return pair;
 }
 
@@ -143,6 +145,7 @@ void __fastcall ReuseBoundCentre(const void* entity, void*, void* world, const v
         std::memcmp(entry.placement.data(), place.placement.data(), sizeof(SimplePlacement)) == 0 &&
         std::memcmp(entry.local.data(), local, sizeof(Position)) == 0)
     {
+        features::UsedOnce(features::Bounds);
         std::memcpy(world, entry.world.data(), sizeof(Position));
         return;
     }

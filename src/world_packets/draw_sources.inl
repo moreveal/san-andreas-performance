@@ -59,13 +59,19 @@ struct MirroredSources
         for (const auto& command : commands)
         {
             if (!ApplyBinding(current, command))
+            {
+                SAP_PACKET_STAGE("freeze_binding");
                 return false;
+            }
             if (command.slot != Indexed)
                 continue;
             const auto& draw = *reinterpret_cast<const IndexedTuple*>(command.data);
             if ((std::get<0>(draw) != D3DPT_TRIANGLELIST && std::get<0>(draw) != D3DPT_TRIANGLESTRIP) ||
                 !current.indices || !current.declaration)
+            {
+                SAP_PACKET_STAGE("freeze_draw");
                 return false;
+            }
             if (recorded == current)
                 continue;
 
@@ -77,21 +83,32 @@ struct MirroredSources
                 world_buffer::Layout copy;
                 if (FAILED(current.declaration->GetDeclaration(elements.data(), &count)) ||
                     !copy.Read(elements.data(), count))
+                {
+                    SAP_PACKET_STAGE("freeze_layout");
                     return false;
+                }
                 layout = &layouts_.emplace_back(current.declaration, copy).second;
             }
             if (!Find(formats_, current.indices))
             {
                 D3DINDEXBUFFER_DESC desc{};
                 if (FAILED(current.indices->GetDesc(&desc)) || !Remember(current.indices))
+                {
+                    SAP_PACKET_STAGE("freeze_index");
                     return false;
+                }
                 formats_.emplace_back(current.indices, desc.Format);
             }
             for (const auto& attribute : layout->attributes)
                 if (!Remember(current.streams[attribute.stream].buffer))
+                {
+                    SAP_PACKET_STAGE("freeze_vertex");
                     return false;
+                }
             recorded = current;
         }
+        if (formats_.empty())
+            SAP_PACKET_STAGE("freeze_no_draws");
         return !formats_.empty();
     }
 

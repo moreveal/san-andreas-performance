@@ -1,3 +1,4 @@
+#include "features.h"
 #include "alpha_order.h"
 #include "performance_mode.h"
 
@@ -106,6 +107,7 @@ class AlphaIndex
         head_ = before == head ? free : head;
         tail_ = before == &list.usedTail ? free : tail;
         free_ = free->next;
+        features::UsedOnce(features::AlphaSort);
         return before;
     }
 

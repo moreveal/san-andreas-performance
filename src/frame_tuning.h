@@ -43,6 +43,17 @@ class Selector
             tier[static_cast<unsigned>(Pass::Stencil)].enabled = true;
     }
 
+    bool Stable(Pass pass) const noexcept
+    {
+        return choices_[tier_][static_cast<unsigned>(pass)].enabled;
+    }
+
+    void Pause() noexcept
+    {
+        seen_ = 0;
+        active_ = passes;
+    }
+
     bool Use(Pass pass) noexcept
     {
         const auto p = static_cast<unsigned>(pass);

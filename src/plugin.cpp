@@ -1,5 +1,12 @@
+#include "features.h"
+#include "rw_cpu.h"
+#include "menu.h"
+#include "profile.h"
 #include <windows.h>
 #include <xmmintrin.h>
+#ifdef SAP_PROFILE
+#include <d3d9.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -225,6 +232,7 @@ void SubmitShadowJob(Batch& batch, Job& job) noexcept
     if (batch.count++ != 0)
     {
         job.claimed.store(false, std::memory_order_release);
+        features::UsedOnce(features::Workers);
         SubmitThreadpoolWork(job.work);
     }
 }
@@ -348,6 +356,7 @@ unsigned __cdecl Toggle(Edge* list, std::uint16_t* count, unsigned a, unsigned b
     if (!mainIndex || lastList != list || lastCount != count || expectedCount != *count)
         return stencil::ToggleLinear(list, *count, edge);
 
+    features::UsedOnce(features::Edges);
     const auto slot = mainIndex->Toggle(list, *count, edge);
     expectedCount = *count;
     return slot;
@@ -600,7 +609,17 @@ bool NativePlacementMatches() noexcept;
 
 void __cdecl ServiceFrame() noexcept
 {
+    static const bool menuReady = (sap_menu::Configure(pluginModule), presentation::InstallMenu());
+    sap_menu::ready = menuReady;
     performance::BeginFrame();
+#ifdef SAP_PROFILE
+    static HMODULE profileModule = audioModule;
+    const auto* params = reinterpret_cast<const D3DPRESENT_PARAMETERS*>(0xC9C040);
+    sap_profile::Begin(profileModule, performance::InForeground() && !sap_menu::open, performance::IsEnabled(),
+                       params->BackBufferWidth, params->BackBufferHeight, *reinterpret_cast<int*>(0xB76844),
+                       *reinterpret_cast<int*>(0xB76840), 0);
+    SAP_TIME(Service);
+#endif
     if (audioModule && performance::InForeground())
     {
         StartAudioRuntime(audioModule);
@@ -618,7 +637,10 @@ void __cdecl ServiceFrame() noexcept
     prelight::Validate();
     collision::ValidateContactPreparation();
     if (collision::placementTrigCompatible && !NativePlacementMatches())
+    {
         collision::placementTrigCompatible = 0;
+        features::Set(features::Placement, features::Unavailable);
+    }
     samp::InstallTextCache();
     InstallSampObjectOrder();
 }
@@ -712,6 +734,7 @@ bool __cdecl SortSampObjects(const std::uint32_t* distances, void** objects, uns
     if (!ordered)
     {
         // Include the original order in the key to keep all depth ties stable.
+        features::UsedOnce(features::Objects);
         std::sort(keys.begin(), keys.begin() + count);
         std::array<void*, maxObjects> unsorted;
         std::copy_n(objects, count, unsorted.begin());
@@ -797,6 +820,7 @@ void InstallSampObjectOrder() noexcept
     DWORD unused = 0;
     VirtualProtect(code, 5, protection, &unused);
     FlushInstructionCache(GetCurrentProcess(), code, 5);
+    features::Set(features::Objects);
 }
 
 std::uintptr_t CallTarget(std::uintptr_t rva, std::uintptr_t base) noexcept
@@ -1043,7 +1067,10 @@ void InstallRayScan() noexcept
     constexpr auto entry = 0x17AF8;
     WritableCode code(entry, 8);
     if (code)
+    {
         RedirectJump(entry, &collision::StartRayScan, 8);
+        features::Set(features::Ray);
+    }
 }
 
 void InstallWorldScanReset() noexcept
@@ -1063,6 +1090,7 @@ void InstallWorldScanReset() noexcept
         scanResetThunk.Capture(kScanResetThunkRva);
     RedirectJump(kScanResetRva, &world_scan::ResetHook, 5);
     world_scan::ArmReset(scanResetUsesThunk);
+    features::Set(features::Scan);
 }
 
 void InstallPedScan() noexcept
@@ -1091,6 +1119,7 @@ void InstallPedScan() noexcept
     RedirectJump(initialize, &crowd::InitializeDistanceScan, 6);
     RedirectJump(denseSector, &crowd::ScanDenseSector, 9);
     RedirectJump(rankSearch, &crowd::FindNearestSlot, 5);
+    features::Set(features::Ped);
 
     constexpr std::array<std::uintptr_t, 0> raw{};
     if (!MatchesFunction(0x1FF9D0, 0x42, 0xA731C0E820FDBD86ull, raw) ||
@@ -1123,6 +1152,7 @@ void InstallPedScan() noexcept
             pedClearCallCode.Capture(kPedClearCallRva);
             pedRegisterLoopCode.Capture(kPedRegisterLoopRva);
             pedPruneCompatible = true;
+            features::Set(features::PedRefs);
         }
     }
 }
@@ -1138,6 +1168,7 @@ void InstallPrelight() noexcept
     {
         RedirectJump(0x1D68E5, &prelight::BlendHook, 6);
         prelight::Initialize();
+        features::Set(features::Prelight);
     }
 }
 
@@ -1156,6 +1187,7 @@ void InstallPlacementTrigonometry() noexcept
             continue;
         RedirectCall(call.rva, &collision::TransformPlacement);
         collision::placementTrigCompatible = 1;
+        features::Set(features::Placement);
     }
 }
 
@@ -1178,6 +1210,7 @@ void __cdecl EmitRainAtStockRate() noexcept
     else
     {
         const auto step = *reinterpret_cast<const float*>(0xB7CB5C);
+        features::UsedOnce(features::Rain);
         if (!emission.Advance(step))
             return;
         // A mod can patch the emitter during delayed startup. Let that
@@ -1190,13 +1223,21 @@ void __cdecl EmitRainAtStockRate() noexcept
 void InstallWeatherEmission() noexcept
 {
     constexpr CallSite update{0x32C7C0, {0xE8, 0xDB, 0xE1, 0xFF, 0xFF, 0x6A, 0xFF, 0x32}};
-    if (settings::Read(pluginModule, L"Weather", L"EmitAtStockRate") == 0 || !Matches(update) ||
+    if (settings::Read(pluginModule, L"Weather", L"EmitAtStockRate") == 0)
+    {
+        features::Set(features::Rain, features::Disabled);
+        return;
+    }
+    if (!Matches(update) ||
         !NativeRainEmitterMatches())
         return;
 
     WritableCode code(update.rva, 5);
     if (code)
+    {
         RedirectCall(update.rva, &EmitRainAtStockRate);
+        features::Set(features::Rain);
+    }
 }
 
 struct GrassCode
@@ -1242,6 +1283,7 @@ bool ValidateGrass() noexcept
             std::memcmp(expected, code, region.size))
         {
             grassInstalled = false;
+            features::Set(features::Grass, features::Unavailable);
             return false;
         }
         expected += region.size;
@@ -1300,6 +1342,7 @@ void InstallGrass() noexcept
         snapshot += region.size;
     }
     grassInstalled = true;
+    features::Set(features::Grass);
 }
 
 void InstallContactPreparation() noexcept
@@ -1316,6 +1359,7 @@ void InstallContactPreparation() noexcept
     {
         RedirectJump(0x16C66, &collision::LookupPreparedContact, 7);
         RedirectJump(0x16DD3, &collision::RememberPreparedContact, 6);
+        features::Set(features::Contacts);
         collision::InitializeContactPreparation();
     }
 }
@@ -1334,6 +1378,7 @@ void InstallCollision() noexcept
     // Keep both original loops available for small batches and fallbacks.
     RedirectJump(forward, &collision::ScanForward, 10);
     RedirectJump(reverse, &collision::ScanReverse, 8);
+    features::Set(features::Collision);
     if (NativeContactMatches())
     {
         constexpr auto refine = 0x19BC0;
@@ -1341,6 +1386,7 @@ void InstallCollision() noexcept
         if (refineCode)
         {
             RedirectJump(refine, &collision::RefineReverseContacts, 6);
+            features::Set(features::Refine);
             // Read the selected face list at [esp+14h] and its length at
             // [esp+3Ch]. Both frame slots are unused by the native loop.
             const std::uint8_t selectedFace[] = {0x8B, 0x44, 0x24, 0x14, 0x8B, 0x04, 0xB8};
@@ -1350,12 +1396,149 @@ void InstallCollision() noexcept
     }
 }
 
+// Suppress the game's mouse actions only while the menu owns input.
+// Its cursor is driven independently by Windows, never by CPad deltas.
+void __fastcall MenuMouse(void* pad, void*) noexcept
+{
+    reinterpret_cast<void(__thiscall*)(void*)>(0x53F3C0)(pad);
+    if (!sap_menu::open || !performance::InForeground())
+        return;
+    struct MouseState { unsigned char buttons[8]; float wheel, x, y; };
+    static_assert(sizeof(MouseState) == 20);
+    auto& state = *reinterpret_cast<MouseState*>(0xB73418);
+    features::UsedOnce(features::Mouse);
+    state = {};
+}
+
+void InstallMouse() noexcept
+{
+    constexpr auto site = 0x141DD7;
+    if (imageBase != 0x400000 || CallTarget(site, imageBase) != 0x53F3C0)
+        return;
+    WritableCode code(site, 5);
+    if (code && CallTarget(site, imageBase) == 0x53F3C0)
+    {
+        RedirectCall(site, &MenuMouse);
+        features::Set(features::Mouse);
+    }
+}
+
+// Only skip the no-op branch of the original CEntity::PreRender. Other
+// vtables, first visits, effects and special processing take the native body.
+// Never replace the renderer list walk or call an unknown model virtual twice.
+const std::uintptr_t preRenderBody = 0x535FA6;
+__declspec(naked) void StaticPreRender()
+{
+    __asm {
+        cmp dword ptr [enabled], 0
+        je stock
+        test dword ptr [ecx+1Ch], 200000h
+        jnz stock
+        movzx eax, word ptr [ecx+22h]
+        cmp eax, 20000
+        jae stock
+        mov edx, dword ptr [eax*4+0A9B0C8h]
+        test edx, edx
+        jz stock
+        cmp byte ptr [edx+0Dh], 0
+        jne stock
+        test byte ptr [edx+12h], 1
+        jz stock
+        mov eax, dword ptr [edx]
+        cmp dword ptr [eax+4], 04C5560h
+        jne stock
+        // Model conversion must still be the trivial return-this getter.
+        cmp word ptr ds:[04C5560h], 0C18Bh
+        jne stock
+        cmp byte ptr ds:[04C5562h], 0C3h
+        jne stock
+        movzx eax, word ptr [edx+12h]
+        ret
+    stock:
+        sub esp, 9Ch
+        jmp dword ptr [preRenderBody]
+    }
+}
+
+void* __fastcall UpdateBasis(const void* src, void*, void* dest) noexcept
+{
+    if (performance::IsEnabled())
+    {
+        rw_cpu::CopyBasis(dest, src);
+        if (!sap_menu::matrixUsed.load(std::memory_order_relaxed))
+        {
+            sap_menu::matrixUsed.store(true, std::memory_order_relaxed);
+        }
+    }
+    else
+        for (unsigned i = 0; i < 4; ++i)
+            std::memmove(static_cast<char*>(dest) + 16*i, static_cast<const char*>(src) + 16*i, 12);
+    // Keep RenderWare's flag update and any callbacks installed there.
+    return reinterpret_cast<void*(__cdecl*)(void*)>(0x7F18A0)(dest);
+}
+
+int __cdecl FindBone(const std::byte* hierarchy, int id) noexcept
+{
+    const auto count = *reinterpret_cast<const int*>(hierarchy + 4);
+    const auto* nodes = *reinterpret_cast<const rw_cpu::Node* const*>(hierarchy + 16);
+    if (performance::IsEnabled())
+    {
+        if (!sap_menu::bonesUsed.load(std::memory_order_relaxed))
+        {
+            sap_menu::bonesUsed.store(true, std::memory_order_relaxed);
+        }
+        return rw_cpu::FindNode(nodes, count, id);
+    }
+    for (int i = 0; i < count; ++i)
+        if (nodes[i].id == id) return i;
+    return -1;
+}
+
 void Install(HMODULE module) noexcept
 {
     pluginModule = module;
     imageBase = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
     if (!imageBase)
         return;
+    if (imageBase == 0x400000 && IsProcessorFeaturePresent(PF_XMMI64_INSTRUCTIONS_AVAILABLE) &&
+        settings::Read(module, L"World", L"RenderWareCPU") == 1)
+    {
+        // Independent, whole-function contracts. Leave foreign jumps and
+        // changes inside either routine intact.
+        constexpr std::array<std::uintptr_t, 0> none{};
+        if (MatchesFunction(0x19AD70, 0x54, 0x7E5186AE950464E6ull, none))
+        {
+            WritableCode code(0x19AD70, 6);
+            if (code && MatchesFunction(0x19AD70, 0x54, 0x7E5186AE950464E6ull, none))
+            {
+                RedirectJump(0x19AD70, reinterpret_cast<void(*)()>(&UpdateBasis), 6);
+                sap_menu::matrixReady = true;
+            }
+        }
+        if (MatchesFunction(0x3C51A0, 0x2D, 0x51FD3E37C89001B1ull, none))
+        {
+            WritableCode code(0x3C51A0, 5);
+            if (code && MatchesFunction(0x3C51A0, 0x2D, 0x51FD3E37C89001B1ull, none))
+            {
+                RedirectJump(0x3C51A0, reinterpret_cast<void(*)()>(&FindBone), 5);
+                sap_menu::bonesReady = true;
+            }
+        }
+    }
+    if (imageBase == 0x400000 && settings::Read(module, L"World", L"StaticPreRender") == 1)
+    {
+        constexpr std::array<std::uintptr_t, 0> none{};
+        if (MatchesFunction(0x135FA0, 0xBB, 0x314E396B92DF53B1ull, none) &&
+            MatchesFunction(0x136BAA, 11, 0x635A18491F3E88EAull, none) &&
+            MatchesFunction(0x0C5560, 3, 0x7B290C1B0B7F4D96ull, none))
+        {
+            WritableCode code(0x135FA0, 6);
+            if (code && MatchesFunction(0x135FA0, 0xBB, 0x314E396B92DF53B1ull, none))
+            {
+                RedirectJump(0x135FA0, &StaticPreRender, 6);
+            }
+        }
+    }
     const bool shadowMatches =
         MatchesFunction(kEdgeRva, edgeCode.bytes.size(), 0xFB207BB4349F146Eull, std::array<std::uintptr_t, 0>{}) &&
         std::all_of(kEdgeCalls.begin(), kEdgeCalls.end(), &Matches);
@@ -1395,6 +1578,7 @@ void Install(HMODULE module) noexcept
             spriteInitTarget = frameTarget;
             RedirectCall(kSpriteInitCall, &SpriteInitHook);
             audioModule = module;
+            InstallMouse();
             InstallPrelight();
             InstallWorldScanReset();
             InstallPlacementTrigonometry();
@@ -1418,13 +1602,19 @@ void Install(HMODULE module) noexcept
     {
         WritableCode code(alphaSort, 8);
         if (code)
+        {
             RedirectJump(alphaSort, &crowd::FindAlphaSlot, 8);
+            features::Set(features::AlphaSort);
+        }
     }
     if (boundsMatch)
     {
         WritableCode bounds(kTouchBoundCall.rva, 5);
         if (bounds)
+        {
             RedirectCall(kTouchBoundCall.rva, &collision::ReuseBoundCentre);
+            features::Set(features::Bounds);
+        }
     }
     if (renderMatches)
     {
@@ -1434,8 +1624,10 @@ void Install(HMODULE module) noexcept
             if (NativeVolumeRasterMatches())
                 stencil::EnableOpaqueVolumeFastPath(
                     MatchesFunction(0x3FA520, 0x140, 0x9ED82584F6D7D1AEull, raw) &&
-                    MatchesFunction(0x3FC2D0, 0x43, 0x3D7608E28E90AB3Bull, raw));
+                    MatchesFunction(0x3FC2D0, 0x43, 0x3D7608E28E90AB3Bull, raw),
+                    settings::Read(pluginModule, L"Shadows", L"IndexedVolumes") == 1);
             RedirectCall(kRenderVolumesCall.rva, &stencil::RenderVolumesHook);
+            features::Set(features::Stencil);
         }
     }
     if (!shadowMatches)
@@ -1452,6 +1644,7 @@ void Install(HMODULE module) noexcept
         return;
     edgeCode.Capture(kEdgeRva);
     edgeCompatible = true;
+    features::Set(features::Edges);
     nativeEdge = imageBase + kEdgeRva;
     for (const auto& site : kEdgeCalls)
         RedirectCall(site.rva, &EdgeHook);
@@ -1464,6 +1657,7 @@ void Install(HMODULE module) noexcept
         {
             RedirectCall(kObjectCall.rva, &ObjectHook);
             RedirectCall(kProcessCall.rva, &ProcessHook);
+            features::Set(features::Workers);
         }
     }
 }
@@ -1485,6 +1679,8 @@ bool crowd::NativePruneStillMatches() noexcept
 BOOL WINAPI DllMain(HMODULE module, DWORD reason, LPVOID)
 {
     if (reason == DLL_PROCESS_ATTACH)
+    {
         Install(module);
+    }
     return TRUE;
 }

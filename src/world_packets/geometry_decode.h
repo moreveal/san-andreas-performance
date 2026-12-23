@@ -144,6 +144,7 @@ class Mesh
             if (!vertices_[i])
                 return false;
             strides_[i] = stream.stride;
+            starts_[i] = static_cast<unsigned>(offset);
         }
         draw_ = draw;
         layout_ = layout;
@@ -154,6 +155,33 @@ class Mesh
     std::array<Mirror::Stamp, 3> Dependencies() const noexcept
     {
         return {indices_.Identity(), vertices_[0].Identity(), vertices_[1].Identity()};
+    }
+
+    // Scoped to the owning mirror. Its lifetime counter never recycles on Reset.
+    using Key = std::array<std::uint64_t, 24>;
+    Key Identity() const noexcept
+    {
+        Key key{};
+        unsigned i = 0;
+        for (auto rev : Dependencies())
+        {
+            key[i++] = rev.lifetime;
+            key[i++] = rev.revision;
+        }
+        for (auto e : layout_.attributes)
+        {
+            key[i++] = e.stream;
+            key[i++] = e.offset;
+            key[i++] = e.bytes;
+        }
+        for (auto start : starts_) key[i++] = start;
+        for (auto stride : strides_) key[i++] = stride;
+        key[i++] = draw_.minimum;
+        key[i++] = draw_.vertices;
+        key[i++] = draw_.indexStart;
+        key[i++] = draw_.triangles;
+        key[i] = indexBytes_ * 2 + unsigned(draw_.strip);
+        return key;
     }
 
     bool Decode(std::vector<Vertex>& vertices, std::vector<std::uint16_t>& indices) const
@@ -192,9 +220,45 @@ class Mesh
 
     std::array<Mirror::Slice, 2> vertices_;
     Mirror::Slice indices_;
-    std::array<unsigned, 2> strides_{};
+    std::array<unsigned, 2> strides_{}, starts_{};
     Draw draw_{};
     Layout layout_{};
     unsigned indexBytes_ = 0;
+};
+
+// Worker-local cache of decoded geometry. No textures, device objects or
+// mirror pages are retained. The complete key, never its hash, permits reuse.
+class StaticMeshes
+{
+    struct Entry
+    {
+        Mesh::Key key{};
+        std::vector<Vertex> vertices;
+        std::vector<std::uint16_t> indices;
+    };
+    std::array<Entry, 128> entries_{};
+
+  public:
+    bool Decode(const Mesh& mesh, std::vector<Vertex>& vertices, std::vector<std::uint16_t>& indices, bool& reused)
+    {
+        const auto key = mesh.Identity();
+        unsigned hash = 0;
+        for (auto part : key)
+            hash = (hash ^ static_cast<unsigned>(part)) * 16777619u;
+        auto& entry = entries_[hash >> 25];
+        reused = !entry.vertices.empty() && entry.key == key;
+        if (reused)
+        {
+            vertices = entry.vertices;
+            indices = entry.indices;
+            return true;
+        }
+        if (!mesh.Decode(vertices, indices)) return false;
+        // Bound stored payload to 4 MiB. Build before replacing the old
+        // entry so allocation failure cannot publish a mismatched key.
+        if (vertices.size()*sizeof(Vertex) + indices.size()*sizeof(std::uint16_t) <= 32768)
+            entry = Entry{key, vertices, indices};
+        return true;
+    }
 };
 } // namespace world_buffer

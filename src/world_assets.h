@@ -26,6 +26,7 @@ struct Revision
 };
 
 bool InstallHooks() noexcept;
+bool FullObservation() noexcept;
 bool HooksIntact() noexcept;
 bool HooksIntact(world_packets::device_route::Regions& memory) noexcept;
 bool Watch(Pass pass, const void* const* resources, std::size_t count) noexcept;
@@ -52,6 +53,7 @@ using ResetObserver = void (*)(void*) noexcept;
 bool InstallDevice(IDirect3DDevice9* device, IDirect3DTexture9* sampleTexture, IDirect3DVertexBuffer9* sampleVertices,
                    IDirect3DIndexBuffer9* sampleIndices, void* context, ResetObserver beforeReset,
                    bool captureBuffers = false) noexcept;
+bool ResetReady() noexcept;
 bool DeviceHooksIntact(IDirect3DDevice9* device) noexcept;
 bool CanWatch(IDirect3DTexture9* texture, IDirect3DVertexBuffer9* vertices, IDirect3DVertexBuffer9* secondStream,
               IDirect3DIndexBuffer9* indices) noexcept;

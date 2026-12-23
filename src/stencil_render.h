@@ -77,7 +77,7 @@ void SubmitVolumes(const ShadowObject* volume, ImmediateVertex* scratch, std::ui
         submit(used);
 }
 
-void EnableOpaqueVolumeFastPath(bool allowPackedVolumes) noexcept;
+void EnableOpaqueVolumeFastPath(bool allowPackedVolumes, bool indexed) noexcept;
 void InstallStaticShadowSlots() noexcept;
 void RenderVolumesHook();
 } // namespace stencil

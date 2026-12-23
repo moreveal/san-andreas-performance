@@ -1,3 +1,4 @@
+#include "features.h"
 #include "audio_runtime.h"
 
 #include "performance_mode.h"
@@ -32,7 +33,10 @@ void ApplyMode(bool active) noexcept
 DWORD WINAPI StartAudioWorker(void* module)
 {
     if (GetModuleHandleW(L"AudioRuntime.asi"))
+    {
+        features::Set(features::Audio, features::External);
         return 0;
+    }
 
     runtime::gModule = static_cast<HMODULE>(module);
     const auto result = runtime::WorkerThread(nullptr);
@@ -40,6 +44,7 @@ DWORD WINAPI StartAudioWorker(void* module)
     {
         AcquireSRWLockExclusive(&audioModeLock);
         embeddedReady = true;
+        features::Set(features::Audio);
         if (!performance::IsEnabled())
             ApplyMode(false);
         ReleaseSRWLockExclusive(&audioModeLock);

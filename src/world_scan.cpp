@@ -1,3 +1,4 @@
+#include "features.h"
 #include "world_scan.h"
 #include "performance_mode.h"
 
@@ -106,6 +107,7 @@ bool __cdecl TryReset() noexcept
         !workersReady || !NativeResetStillMatches() || !DenseEnough())
         return false;
 
+    features::UsedOnce(features::Scan);
     nextBlock.store(0, std::memory_order_release);
     for (const auto worker : workers)
         SubmitThreadpoolWork(worker);

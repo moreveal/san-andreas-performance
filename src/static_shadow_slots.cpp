@@ -1,3 +1,4 @@
+#include "features.h"
 #include "stencil_render.h"
 #include "performance_mode.h"
 #include "world_packets/device_route.h"
@@ -135,6 +136,7 @@ std::uint32_t __cdecl FindStaticShadowSlot(std::uint32_t id) noexcept
         (dynamicCapacity ? *dynamicCapacity != initialCapacity : Read<std::uint8_t>(0x70BB40) != stockCapacity))
         return unknownPool;
 
+    features::UsedOnce(features::StaticSlots);
     unsigned freeSlot = initialCapacity;
     for (unsigned i = 0; i < initialCapacity; ++i)
     {
@@ -192,5 +194,6 @@ void InstallStaticShadowSlots() noexcept
     DWORD ignored{};
     VirtualProtect(entry, entryLength, protection, &ignored);
     FlushInstructionCache(GetCurrentProcess(), entry, entryLength);
+    features::Set(features::StaticSlots);
 }
 } // namespace stencil

@@ -1,3 +1,4 @@
+#include "features.h"
 #include "collision.h"
 #include "performance_mode.h"
 
@@ -133,6 +134,7 @@ bool __fastcall LoadPrepared(void* stack) noexcept
         return false;
     }
 
+    features::UsedOnce(features::Contacts);
     Restore(stack, entry, std::make_index_sequence<std::size(kPreparedOffsets)>{});
     return true;
 }

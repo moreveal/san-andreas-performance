@@ -20,6 +20,22 @@ set_source_files_properties(src/samp_objects.cpp src/world_assets.cpp
     PROPERTIES COMPILE_DEFINITIONS hde32_disasm=kthook_hde32_disasm)
 
 include(FetchContent)
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
+FetchContent_Declare(imgui
+    URL https://codeload.github.com/ocornut/imgui/zip/f5befd2d29e66809cd1110a152e375a7f1981f06
+    URL_HASH SHA256=e17c195c7b98a5edf5be1d034114a3920beb3c182e49384ed04ef7fab35fa702
+)
+FetchContent_MakeAvailable(imgui)
+add_library(sap_imgui STATIC
+    ${imgui_SOURCE_DIR}/imgui.cpp
+    ${imgui_SOURCE_DIR}/imgui_draw.cpp
+    ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+    ${imgui_SOURCE_DIR}/imgui_tables.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_dx9.cpp)
+target_include_directories(sap_imgui SYSTEM PUBLIC ${imgui_SOURCE_DIR})
+target_compile_definitions(sap_imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
 FetchContent_Declare(audio_runtime
     GIT_REPOSITORY https://github.com/sonochiwa/sa-audio-runtime.git
     GIT_TAG 482fe430b0288edd21a3c3340ed1373de088d2ae
@@ -68,6 +84,8 @@ add_library(SanAndreasPerformance MODULE
     src/frame_tuning.cpp
     src/grass.cpp
     src/ped_scan.cpp
+    src/menu.cpp
+    src/menu_mouse.cpp
     src/performance_mode.cpp
     src/plugin.cpp
     src/prelight.cpp
@@ -88,14 +106,41 @@ add_library(SanAndreasPerformance MODULE
 # atomic_ref keeps duplicate scan-mark writes well defined during world resets.
 set_source_files_properties(src/world_scan.cpp PROPERTIES COMPILE_OPTIONS "/std:c++20")
 set_target_properties(SanAndreasPerformance PROPERTIES PREFIX "" SUFFIX ".asi")
-target_link_libraries(SanAndreasPerformance PRIVATE AudioRuntimeCore dxguid kthook)
+target_link_libraries(SanAndreasPerformance PRIVATE AudioRuntimeCore dxguid kthook sap_imgui)
 add_custom_command(TARGET SanAndreasPerformance POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.txt" "$<TARGET_FILE_DIR:SanAndreasPerformance>"
 )
 
+set_source_files_properties(src/menu.cpp PROPERTIES COMPILE_OPTIONS "/utf-8")
+option(SAP_PROFILE "Enable diagnostic CSV capture" OFF)
+if(SAP_PROFILE)
+    target_sources(SanAndreasPerformance PRIVATE src/profile.cpp)
+    target_compile_definitions(SanAndreasPerformance PRIVATE SAP_PROFILE)
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(compat_tests tests/compat_tests.cpp)
+    target_include_directories(compat_tests PRIVATE src)
+    add_test(NAME compat_tests COMMAND compat_tests)
+    add_executable(menu_tests tests/menu_tests.cpp src/menu.cpp src/menu_mouse.cpp)
+    target_include_directories(menu_tests PRIVATE src)
+    target_compile_definitions(menu_tests PRIVATE SAP_MENU_TEST)
+    target_compile_options(menu_tests PRIVATE /utf-8)
+    target_link_libraries(menu_tests PRIVATE sap_imgui d3d9)
+    add_test(NAME menu_tests COMMAND menu_tests)
+    set_tests_properties(menu_tests PROPERTIES SKIP_RETURN_CODE 77)
+    if(SAP_PROFILE)
+        target_compile_definitions(menu_tests PRIVATE SAP_PROFILE)
+        target_compile_definitions(compat_tests PRIVATE SAP_PROFILE)
+    endif()
+    if(SAP_PROFILE)
+        add_executable(profile_tests tests/profile_tests.cpp src/profile.cpp)
+        target_include_directories(profile_tests PRIVATE src)
+        target_compile_definitions(profile_tests PRIVATE SAP_PROFILE)
+        add_test(NAME profile_tests COMMAND profile_tests)
+    endif()
     add_executable(stencil_tests tests/stencil_tests.cpp)
     target_include_directories(stencil_tests PRIVATE src)
     add_test(NAME stencil_tests COMMAND stencil_tests)
@@ -107,7 +152,7 @@ if(BUILD_TESTING)
     add_test(NAME audio_bank_tests COMMAND audio_bank_tests)
 endif()
 
-foreach(target SanAndreasPerformance stencil_tests render_tuning_tests audio_bank_tests)
+foreach(target SanAndreasPerformance compat_tests menu_tests profile_tests stencil_tests render_tuning_tests audio_bank_tests)
     if(TARGET ${target})
         target_compile_features(${target} PRIVATE cxx_std_17)
         target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)

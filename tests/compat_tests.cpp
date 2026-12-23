@@ -1,0 +1,57 @@
+#include "world_compat.h"
+#include <array>
+
+int main()
+{
+    using namespace world_compat;
+    static_assert(Choose(false, false) == Mode::Stock);
+    static_assert(Choose(false, true) == Mode::Stock);
+    static_assert(Choose(true, false) == Mode::VerifiedCommands);
+    static_assert(Choose(true, true) == Mode::Full);
+
+    constexpr std::uint8_t prefix[]{0x8B,0x44,0x24,0x08,0x56};
+    std::uint8_t entry[]{0xE9,0x20,0,0,0,0x90,0xC3};
+    std::uint64_t expected = 14695981039346656037ull;
+    for (unsigned i=0; i<sizeof(entry); ++i)
+        expected = (expected ^ (i<5 ? prefix[i] : entry[i])) * 1099511628211ull;
+    if (PriorJump(entry, sizeof(entry), prefix, expected) != reinterpret_cast<std::uintptr_t>(entry)+37) return 5;
+    entry[5] ^= 1;
+    if (PriorJump(entry, sizeof(entry), prefix, expected)) return 6;
+    entry[5] ^= 1;
+    entry[1] = 0;
+    if (PriorJump(entry, sizeof(entry), prefix, expected)) return 7;
+    entry[0] = 0xE8;
+    if (PriorJump(entry, sizeof(entry), prefix, expected)) return 8;
+    MEMORY_BASIC_INFORMATION page{};
+    auto* image = GetModuleHandleW(nullptr);
+    page.AllocationBase = page.BaseAddress = image;
+    const auto start = reinterpret_cast<std::uintptr_t>(image);
+    page.RegionSize = 4096;
+    page.State = MEM_COMMIT;
+    for (DWORD access : {PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY})
+    {
+        page.Protect = access;
+        if (!ReadableImage(page, start + 4091, 5, image, true) ||
+            ReadableImage(page, start + 4091, 6, image, true) ||
+            ReadableImage(page, start - 1, 1, image, true) ||
+            ReadableImage(page, start, 1, nullptr, true))
+            return 1;
+    }
+    for (DWORD access : {PAGE_NOACCESS, PAGE_EXECUTE_READ | PAGE_GUARD, PAGE_READONLY, PAGE_EXECUTE})
+    {
+        page.Protect = access;
+        if (ReadableImage(page, start, 5, image, true)) return 2;
+    }
+#ifdef SAP_PROFILE
+    Report r;
+    std::array<unsigned char, 5> reference{0xE9};
+    const auto displacement = reinterpret_cast<std::uintptr_t>(&DescribeDestination) -
+                              reinterpret_cast<std::uintptr_t>(reference.data()) - 5;
+    std::memcpy(reference.data() + 1, &displacement, 4);
+    DescribeDestination(reference.data(), 4, r);
+    if (std::strcmp(r.destination, "unknown")) return 3;
+    DescribeDestination(reference.data(), 5, r);
+    if (std::strcmp(r.destination, "compat_tests.exe")) return 4;
+#endif
+    return 0;
+}

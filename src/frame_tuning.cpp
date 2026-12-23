@@ -1,3 +1,5 @@
+#include "profile.h"
+#include "menu.h"
 #include "frame_tuning.h"
 #include "performance_mode.h"
 
@@ -35,7 +37,7 @@ void BeginFrame() noexcept
                                        settings.PresentationInterval};
     LARGE_INTEGER now{};
     const bool running =
-        performance::IsEnabled() && performance::InForeground() && performance::HasCacheHeadroom() && device &&
+        !sap_menu::open && performance::IsEnabled() && performance::InForeground() && performance::HasCacheHeadroom() && device &&
         scale && QueryPerformanceCounter(&now);
     if (device != previousDevice || mode != previousMode)
     {
@@ -43,7 +45,7 @@ void BeginFrame() noexcept
         sampling = false;
     }
     else if (!running && sampling)
-        selection.FinishFrame(0, 0);
+        selection.Pause();
     if (running && sampling)
     {
         const auto nearby = *reinterpret_cast<const int*>(0xB76844);
@@ -59,6 +61,13 @@ void BeginFrame() noexcept
 
 bool Use(Pass pass) noexcept
 {
-    return sampling ? selection.Use(pass) : pass == Pass::Stencil;
+    const bool preview = sap_menu::open && performance::IsEnabled() && performance::InForeground() &&
+                         performance::HasCacheHeadroom();
+    const bool use = sampling ? selection.Use(pass) : preview ? selection.Stable(pass) : pass == Pass::Stencil;
+#ifdef SAP_PROFILE
+    if (use && performance::IsEnabled() && sap_profile::owner.load() == GetCurrentThreadId())
+        sap_profile::current.paths |= 1u << static_cast<unsigned>(pass);
+#endif
+    return use;
 }
 } // namespace frame_tuning

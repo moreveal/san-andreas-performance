@@ -1,6 +1,8 @@
 #include "stencil.h"
 #include "stencil_d3d9.h"
 #include "stencil_render.h"
+#include "shadow_topology.h"
+#include "rw_cpu.h"
 #include "weather_emission.h"
 #include "world_packets/device_route.h"
 
@@ -134,6 +136,34 @@ void TestSides()
             "Second silhouette quad was not emitted");
 }
 
+void TestShadowTopology()
+{
+    ShadowTopology cache;
+    std::vector<Vec3> input(ShadowTopology::limit), output(input.size());
+    const auto verify = [&] {
+        const auto count = cache.Compact(input.data(), static_cast<unsigned>(input.size()), output.data());
+        for (unsigned i = 0; i < input.size(); ++i)
+        {
+            const auto j = cache.Indices()[i];
+            Require(j < count && !std::memcmp(&input[i], &output[j], sizeof(Vec3)), "Shadow index mismatch");
+        }
+        return count;
+    };
+    Require(verify() == 1, "Duplicate vertices");
+    for (unsigned i = 0; i < input.size(); ++i)
+        input[i].x = static_cast<float>(i);
+    Require(verify() == input.size(), "Full index range");
+    input.resize(6);
+    input[3] = input[1];
+    input[5] = input[2];
+    Require(verify() == 4, "Quad winding");
+    for (auto& v : input) v.y += 15;
+    Require(verify() == 4, "Moving vertices");
+    input[5].z = -0.f;
+    Require(verify() == 5, "Split a shared vertex on bit change");
+    Require(!cache.Compact(nullptr, 65535, nullptr), "Index overflow");
+}
+
 void TestVolumeBatches()
 {
     std::array<Vec3, 2 * kSubmitVertices + 8> positions;
@@ -172,9 +202,25 @@ void TestVolumeBatches()
 
 int main()
 {
+    std::array<rw_cpu::Node, 67> nodes{};
+    for (int i = 0; i < 67; ++i) nodes[i].id = (i * 13) % 31;
+    for (int n = 0; n <= 67; ++n)
+        for (int id = -1; id < 33; ++id)
+        {
+            int expected = -1;
+            for (int j = 0; j < n; ++j)
+                if (nodes[j].id == id) { expected = j; break; }
+            Require(rw_cpu::FindNode(nodes.data(), n, id) == expected, "Hierarchy lookup");
+        }
+    std::array<unsigned, 17> src{}, dst{};
+    for (unsigned i=0; i<17; ++i) { src[i]=0x7fc00000+i; dst[i]=i; }
+    rw_cpu::CopyBasis(dst.data()+1, src.data()+1);
+    for (unsigned i=0; i<17; ++i)
+        Require(dst[i]==(i%4 ? src[i] : i), "Matrix bits and destination flags");
     TestOrder();
     TestSaturation();
     TestSides();
+    TestShadowTopology();
     TestVolumeBatches();
     TestOpaqueAlpha();
     TestD3DForwarders();

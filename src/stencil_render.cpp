@@ -1,5 +1,8 @@
+#include "features.h"
+#include "profile.h"
 #include "stencil_render.h"
 #include "stencil_d3d9.h"
+#include "shadow_topology.h"
 #include "performance_mode.h"
 #include "frame_tuning.h"
 
@@ -18,6 +21,7 @@ constexpr std::uintptr_t nativeGetRwState = 0x7FD810;
 constexpr unsigned minimumVertices = 1024;
 bool opaqueVolumeFastPath = false;
 bool packedVolumeFastPath = false;
+bool indexedVolumes = false;
 
 enum RenderState
 {
@@ -137,6 +141,15 @@ bool DrawPackedVolumes(IDirect3DDevice9& device, const ShadowObject* scene, unsi
         FAILED(device.GetStreamSource(0, &stream, &offset, &stride)))
         return false;
     const std::unique_ptr<IDirect3DVertexBuffer9, Release<IDirect3DVertexBuffer9>> retained(stream);
+    // Indexed UP clears both stream 0 and the index binding. Save both
+    // through the original device, and never hold either across frames.
+    IDirect3DIndexBuffer9* previousIndices = nullptr;
+    thread_local std::array<ShadowTopology, 4> layouts;
+    thread_local std::vector<Vec3> compact;
+    const bool savedIndices = indexedVolumes && caps.MaxVertexIndex >= perDraw - 1 &&
+                       SUCCEEDED(device.GetIndices(&previousIndices));
+    bool indexedPath = savedIndices;
+    const std::unique_ptr<IDirect3DIndexBuffer9, Release<IDirect3DIndexBuffer9>> keepIndices(previousIndices);
     if (FAILED(device.SetFVF(D3DFVF_XYZ)))
         return false;
 
@@ -159,7 +172,29 @@ bool DrawPackedVolumes(IDirect3DDevice9& device, const ShadowObject* scene, unsi
     while (submitted < count)
     {
         const auto batch = (std::min)(perDraw, count - submitted);
-        if (FAILED(device.DrawPrimitiveUP(D3DPT_TRIANGLELIST, batch / 3, packed.data() + submitted, sizeof(Vec3))))
+        bool drawn = false;
+        const unsigned slot = submitted / perDraw;
+        if (indexedPath && slot < layouts.size() && batch >= minimumVertices)
+        {
+            try
+            {
+                compact.resize(batch);
+                auto& topology = layouts[slot];
+                const auto unique = topology.Compact(packed.data() + submitted, batch, compact.data());
+                if (unique && unique * 3 <= batch * 2)
+                {
+                    drawn = SUCCEEDED(device.DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST, 0, unique, batch / 3,
+                        topology.Indices(), D3DFMT_INDEX16, compact.data(), sizeof(Vec3)));
+                    if (!drawn)
+                        indexedPath = false;
+                }
+            }
+            catch (const std::bad_alloc&)
+            {
+                indexedPath = false;
+            }
+        }
+        if (!drawn && FAILED(device.DrawPrimitiveUP(D3DPT_TRIANGLELIST, batch / 3, packed.data() + submitted, sizeof(Vec3))))
             break;
         submitted += batch;
 
@@ -171,12 +206,15 @@ bool DrawPackedVolumes(IDirect3DDevice9& device, const ShadowObject* scene, unsi
         device.SetFVF(fvf);
     else
         device.SetVertexDeclaration(decl);
+    if (savedIndices)
+        device.SetIndices(previousIndices);
     device.SetStreamSource(0, stream, offset, stride);
     return submitted == count;
 }
 
 bool __cdecl RenderSinglePass(const std::uint32_t* color) noexcept
 {
+    SAP_TIME(Stencil);
     if (!performance::IsEnabled())
         return false;
 
@@ -222,7 +260,10 @@ bool __cdecl RenderSinglePass(const std::uint32_t* color) noexcept
         if (opaqueVolumeFastPath && setState == reinterpret_cast<SetRwState>(nativeSetRwState) &&
             getState == reinterpret_cast<GetRwState>(nativeGetRwState) && getState(TextureRaster, &texture) &&
             !texture && getState(VertexAlphaEnable, &vertexAlpha) && vertexAlpha == TRUE)
+        {
             raster.EnableForOpaqueVolumes();
+            if (raster.PositionOnly()) features::UsedOnce(features::Opaque);
+        }
 
         auto* vertices = reinterpret_cast<ImmediateVertex*>(0xC4D958);
         auto& vertexCount = *reinterpret_cast<unsigned*>(0xC4B950);
@@ -230,6 +271,8 @@ bool __cdecl RenderSinglePass(const std::uint32_t* color) noexcept
         indexCount = 0;
         unsigned submitted = 0;
         const bool packed = usePacked && raster.PositionOnly() && DrawPackedVolumes(*device, scene, submitted);
+        if (packed)
+            features::UsedOnce(features::Packed);
         if (!packed && !useImmediate && !submitted)
             return false;
         if (!packed)
@@ -253,6 +296,7 @@ bool __cdecl RenderSinglePass(const std::uint32_t* color) noexcept
         vertexCount = 0;
     }
 
+    features::UsedOnce(features::Stencil);
     // Match the RenderWare state left by the second stock pass.
     setState(23, reinterpret_cast<void*>(8)); // rwRENDERSTATESTENCILZFAIL, DECR
     setState(20, reinterpret_cast<void*>(2)); // rwRENDERSTATECULLMODE, back
@@ -260,10 +304,14 @@ bool __cdecl RenderSinglePass(const std::uint32_t* color) noexcept
 }
 } // namespace
 
-void EnableOpaqueVolumeFastPath(bool allowPackedVolumes) noexcept
+void EnableOpaqueVolumeFastPath(bool allowPackedVolumes, bool indexed) noexcept
 {
+    indexedVolumes = indexed;
     opaqueVolumeFastPath = true;
+    features::Set(features::Opaque);
     packedVolumeFastPath = allowPackedVolumes;
+    if (allowPackedVolumes)
+        features::Set(features::Packed);
 }
 
 __declspec(naked) void RenderVolumesHook()

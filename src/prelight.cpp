@@ -1,3 +1,4 @@
+#include "features.h"
 #include "prelight.h"
 #include "performance_mode.h"
 
@@ -146,6 +147,7 @@ bool __cdecl TryBlend(unsigned char* out, const unsigned char* a, const unsigned
         _mm_setcsr(oldSse | 0x1f80u);
         Blend<false>({a, b, out, bytes}, {_mm_set1_pd(alpha), _mm_set1_pd(inverse)});
     }
+    features::UsedOnce(features::Prelight);
     _mm_setcsr(oldSse);
     return true;
 }

@@ -1,3 +1,4 @@
+#include "features.h"
 #include "collision.h"
 #include "performance_mode.h"
 
@@ -387,6 +388,7 @@ __declspec(noinline) int ScanModel(const Model& model, const Sphere& sphere, uns
         if (scan.hits[i])
             output[count++] = scan.indexed ? scan.indices[i] : i;
     }
+    features::UsedOnce(features::Collision);
     return static_cast<int>(count);
 }
 
@@ -504,6 +506,7 @@ void __cdecl PrepareReverseContact(const Model* model, std::byte* frame) noexcep
         if (remaining < 8 || 2 * remaining < spheres ||
             !CollectContactMasks(*model, spheres, faces, cache.spheres.data()))
             return;
+        features::UsedOnce(features::Refine);
         cache.frame = frame;
         cache.model = model;
         cache.next = 0;
@@ -811,6 +814,7 @@ const std::uint16_t* __cdecl PrepareRayFaces(const Model* model, const Line* lin
             *next++ = static_cast<std::uint16_t>(word * 32 + lane);
         }
     *next = kEndOfRayFaces;
+    features::UsedOnce(features::Ray);
     return rayCache.selected.data();
 }
 

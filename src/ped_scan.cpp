@@ -1,3 +1,4 @@
+#include "features.h"
 #include "ped_scan.h"
 #include "performance_mode.h"
 
@@ -452,6 +453,7 @@ void* __fastcall RegisterWithScanner(Entity* ped, const Scanner* scanner, Entity
                 scan->tokens[slot] = reference;
         }
     }
+    features::UsedOnce(features::PedRefs);
     return reference;
 }
 

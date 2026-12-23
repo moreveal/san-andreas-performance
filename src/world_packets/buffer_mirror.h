@@ -18,8 +18,10 @@ namespace world_buffer
 class Mirror
 {
     static constexpr unsigned kPageBytes = 4096;
-    static constexpr unsigned kMaxBufferBytes = 8 * 1024 * 1024;
-    static constexpr unsigned kMaxBuffers = 1536;
+    static constexpr unsigned kMaxBufferBytes = 32 * 1024 * 1024;
+    // Many small static index buffers may coexist. Keep the 48 MiB page
+    // budget independent of descriptor count.
+    static constexpr unsigned kMaxBuffers = 8192;
 
     struct Budget
     {
@@ -89,7 +91,7 @@ class Mirror
     {
     }
 
-    std::uint64_t Create(const void* buffer, unsigned size) noexcept
+    std::uint64_t Create(const void* buffer, unsigned size, bool managed = false) noexcept
     {
         std::lock_guard held(lock_);
         ++epoch_;
@@ -100,6 +102,7 @@ class Mirror
         {
             auto& record = records_.try_emplace(buffer).first->second;
             record.lifetime = ++nextLifetime_;
+            record.managed = managed;
             record.size = size;
             return record.lifetime;
         }
@@ -124,6 +127,25 @@ class Mirror
         {
             ++epoch_;
             records_.erase(found);
+        }
+    }
+
+    void DeviceReset() noexcept
+    {
+        std::lock_guard held(lock_);
+        ++epoch_;
+        // Managed D3D9 buffers survive Reset. Invalidate old packet stamps
+        // while retaining their captured bytes for a fresh draw comparison.
+        for (auto it = records_.begin(); it != records_.end();)
+        {
+            auto& record = it->second;
+            if (!record.managed || record.depth || record.ambiguous)
+                it = records_.erase(it);
+            else
+            {
+                ++record.revision;
+                ++it;
+            }
         }
     }
 
@@ -300,6 +322,7 @@ class Mirror
         std::uint64_t lifetime = 0;
         std::uint64_t revision = 0;
         unsigned size = 0, depth = 0, begin = 0, end = 0;
+        bool managed = false;
         bool ambiguous = false, discard = false, readOnly = false, validRange = false;
         const std::byte* data = nullptr;
         std::vector<std::shared_ptr<Page>> pages;

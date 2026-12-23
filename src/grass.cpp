@@ -1,3 +1,5 @@
+#include "features.h"
+#include "profile.h"
 
 #include "grass.h"
 
@@ -217,7 +219,7 @@ struct Geometry
 class ResourceCache
 {
   public:
-    bool Begin(IDirect3DDevice9* device) noexcept
+    bool Begin(IDirect3DDevice9* device, bool retainAcrossPasses) noexcept
     {
         const auto revision = assets::Current(kGrass);
         if (device_ != device)
@@ -225,7 +227,7 @@ class ResourceCache
             shader_.reset();
             shaderFailed_ = false;
         }
-        if (device_ != device || (count_ && revision.content != revision_))
+        if (device_ != device || (count_ && (!retainAcrossPasses || revision.content != revision_)))
         {
             items_ = {};
             count_ = 0;
@@ -361,7 +363,7 @@ bool KnownDevice(IDirect3DDevice9* device) noexcept
         }
     }
     const bool valid =
-        deviceRoute.CallbacksIdle(memory) && assets::HooksIntact(memory) && assets::DeviceHooksIntact(backendDevice);
+        assets::ResetReady() && deviceRoute.CallbacksIdle(memory) && assets::DeviceHooksIntact(backendDevice);
     if (!valid)
         retry = 120;
     return valid;
@@ -634,6 +636,7 @@ bool NativeRenderState(IDirect3DDevice9& device) noexcept
 
 void Render(ValidateRenderCode validate) noexcept
 {
+    SAP_TIME(Grass);
     if (!performance::IsEnabled() || plantCandidates || Game<unsigned char>(0xB6F998))
     {
         Native<0x5DBAE0, void>();
@@ -651,7 +654,7 @@ void Render(ValidateRenderCode validate) noexcept
     {
         if (!resources)
             resources = new (std::nothrow) ResourceCache;
-        if (resources && resources->Begin(backendDevice))
+        if (resources && resources->Begin(backendDevice, assets::HooksIntact()))
             shader = resources->Shader();
     }
     if (shader)
@@ -664,6 +667,7 @@ void Render(ValidateRenderCode validate) noexcept
     else
         Native<0x5DBAE0, void>();
     plantCandidates = nullptr;
+    if (shader) features::UsedOnce(features::Grass);
     dense = candidates >= (dense ? kKeepBatching : kStartBatching);
 }
 

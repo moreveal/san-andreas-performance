@@ -1,3 +1,5 @@
+#include "world_compat.h"
+#include "menu.h"
 #include "world_assets.h"
 #include "world_packets/buffer_capture.h"
 #include "world_packets/device_route.h"
@@ -132,7 +134,9 @@ struct Tracker
         if (!handle)
             handle = resource;
         AcquireSRWLockExclusive(&lock);
-        bool changed = destroy;
+        // An earlier observer may call its own lock trampoline directly.
+        // An unmatched geometry unlock still invalidates dependent spans.
+        bool changed = destroy || kind == Geometry;
         for (unsigned i = 0; i < writeCount;)
         {
             if (writes[i].resource == resource && (destroy || (writes[i].kind == kind && writes[i].handle == handle)))
@@ -309,20 +313,59 @@ auto hooks = std::array{MakeHook(0x74C7D0, 5, 0x2C, 0x117789D11F34CF29ull, nativ
 
 bool installed = false;
 
-bool Stock(const Hook& hook) noexcept
+std::uintptr_t priorLock = 0;
+
+bool ChainGeometryLock(const Hook& hook) noexcept
+{
+    constexpr std::uint8_t prefix[]{0x8B, 0x44, 0x24, 0x08, 0x56};
+    const auto target = world_compat::PriorJump(reinterpret_cast<const std::uint8_t*>(hook.entry), hook.size,
+                                                prefix, hook.hash);
+    MEMORY_BASIC_INFORMATION page{}, self{};
+    if (!target || VirtualQuery(reinterpret_cast<void*>(target), &page, sizeof(page)) != sizeof(page) ||
+        page.Type != MEM_IMAGE || page.AllocationBase == GetModuleHandleW(nullptr) ||
+        !world_compat::ReadableImage(page, target, 6, page.AllocationBase, true) ||
+        VirtualQuery(hook.replacement, &self, sizeof(self)) != sizeof(self) ||
+        page.AllocationBase == self.AllocationBase)
+        return false;
+    const auto* code = reinterpret_cast<const unsigned char*>(target);
+    // Reject further relays. Their ultimate owner and lifetime are unknown.
+    if (*code == 0xE9 || *code == 0xEB || *code == 0xFF || *code == 0xCC || *code == 0xC3)
+        return false;
+    priorLock = target;
+    return true;
+}
+
+bool Stock(const Hook& hook, unsigned index) noexcept
 {
     MEMORY_BASIC_INFORMATION region{};
     const auto* code = reinterpret_cast<const std::uint8_t*>(hook.entry);
-    if (VirtualQuery(code, &region, sizeof(region)) != sizeof(region) || region.State != MEM_COMMIT ||
-        region.AllocationBase != reinterpret_cast<void*>(0x400000) ||
-        ((region.Protect & 0xffu) != PAGE_EXECUTE_READ && (region.Protect & 0xffu) != PAGE_EXECUTE_READWRITE) ||
-        hook.size > region.RegionSize - (hook.entry - reinterpret_cast<std::uintptr_t>(region.BaseAddress)))
-        return false;
-
-    std::uint64_t hash = 14695981039346656037ull;
-    for (unsigned i = 0; i < hook.size; ++i)
-        hash = (hash ^ code[i]) * 1099511628211ull;
-    return hash == hook.hash;
+    const bool readable = VirtualQuery(code, &region, sizeof(region)) == sizeof(region) &&
+                          world_compat::ReadableImage(region, hook.entry, hook.size, reinterpret_cast<void*>(0x400000), true);
+    if (readable)
+    {
+        std::uint64_t hash = 14695981039346656037ull;
+        for (unsigned i = 0; i < hook.size; ++i)
+            hash = (hash ^ code[i]) * 1099511628211ull;
+        if (hash == hook.hash)
+            return true;
+        if (index == 0 && hook.stolen == 5 && ChainGeometryLock(hook))
+            return true;
+    }
+#ifdef SAP_PROFILE
+    auto& report = world_compat::report;
+    report.mismatches |= 1u << index;
+    if (!sap_menu::region)
+    {
+        report.reason = readable ? "code_changed" : "page_incompatible";
+        report.protection = region.Protect;
+        if (readable) world_compat::DescribeDestination(code, hook.size, report);
+    }
+#else
+    (void)index;
+#endif
+    if (!sap_menu::region)
+        sap_menu::region = static_cast<unsigned>(hook.entry);
+    return false;
 }
 
 bool RasterEntryIntact(world_packets::device_route::Regions& memory) noexcept
@@ -363,8 +406,24 @@ bool InstallHooks() noexcept
     if (installed)
         return HooksIntact();
     world_packets::device_route::Regions regions;
-    if (!RasterEntryIntact(regions) || !std::all_of(hooks.begin(), hooks.end(), Stock))
+    priorLock = 0;
+    bool compatible = RasterEntryIntact(regions);
+    if (!compatible)
+    {
+        sap_menu::region = 0x7FB020;
+#ifdef SAP_PROFILE
+        world_compat::report.reason = "raster_entry";
+        world_compat::report.mismatches = 1u << hooks.size();
+#endif
+    }
+    for (unsigned i = 0; i < hooks.size(); ++i)
+        if (!Stock(hooks[i], i))
+            compatible = false;
+    if (!compatible)
         return false;
+#ifdef SAP_PROFILE
+    world_compat::report.reason = "observer_install_failed";
+#endif
 
     // RenderWare can re-enter these hooks through resource callbacks. Use
     // kthook's relocator with direct jumps so each call keeps its own return
@@ -409,7 +468,17 @@ bool InstallHooks() noexcept
             break;
     }
 
-    if (ready == hooks.size())
+    // kthook relocates E9 to the previous destination. Acquire a module
+    // reference only after validation, immediately before committing the set.
+    HMODULE previousOwner{};
+    constexpr std::uint8_t prefix[]{0x8B, 0x44, 0x24, 0x08, 0x56};
+    const auto& lock = hooks.front();
+    const bool chainReady = !priorLock ||
+        (world_compat::PriorJump(reinterpret_cast<const std::uint8_t*>(lock.entry), lock.size, prefix, lock.hash) ==
+             priorLock && ready == hooks.size() &&
+         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(priorLock),
+                            &previousOwner));
+    if (ready == hooks.size() && chainReady)
     {
         for (unsigned i = 0; i < hooks.size(); ++i)
         {
@@ -423,6 +492,10 @@ bool InstallHooks() noexcept
         // The ASI is pinned. Native callers keep these continuations until exit.
         code.release();
         installed = true;
+        sap_menu::chainReady = priorLock != 0;
+#ifdef SAP_PROFILE
+        world_compat::report.reason = priorLock ? "chained_geometry_lock" : "none";
+#endif
     }
 
     // Two sites can share one executable page. Restore in reverse order.
@@ -431,6 +504,11 @@ bool InstallHooks() noexcept
         const auto& hook = hooks[--ready];
         VirtualProtect(reinterpret_cast<void*>(hook.entry), hook.stolen, hook.protection, &unused);
     }
+    return installed;
+}
+
+bool FullObservation() noexcept
+{
     return installed;
 }
 
@@ -542,6 +620,7 @@ DeviceHook DeviceEntry(void** table, unsigned index, Function& original, Replace
 }
 
 IDirect3DDevice9* observedDevice = nullptr;
+std::atomic<bool> resetReady{true};
 void* resetContext = nullptr;
 ResetObserver resetObserver = nullptr;
 
@@ -602,9 +681,12 @@ HRESULT WINAPI CreateVertex(IDirect3DDevice9* device, UINT length, DWORD usage, 
 {
     const auto status = nativeCreateVertex(device, length, usage, fvf, pool, buffer, shared);
     auto* mirror = capturedBuffers.load(std::memory_order_acquire);
-    if (mirror && !(usage & D3DUSAGE_DYNAMIC) && !excludePacketOutput && SUCCEEDED(status) &&
+    // RenderWare can allocate declaration-based world streams from dynamic
+    // pools. DISCARD, lock revisions and coverage checks still apply.
+    constexpr bool allowDynamic = false;
+    if (mirror && (!(usage & D3DUSAGE_DYNAMIC) || allowDynamic) && !excludePacketOutput && SUCCEEDED(status) &&
         device == observedDevice && !shared && buffer && *buffer)
-        mirror->Create(*buffer, length);
+        mirror->Create(*buffer, length, pool == D3DPOOL_MANAGED);
     return status;
 }
 HRESULT WINAPI CreateIndex(IDirect3DDevice9* device, UINT length, DWORD usage, D3DFORMAT format, D3DPOOL pool,
@@ -614,7 +696,7 @@ HRESULT WINAPI CreateIndex(IDirect3DDevice9* device, UINT length, DWORD usage, D
     auto* mirror = capturedBuffers.load(std::memory_order_acquire);
     if (mirror && !(usage & D3DUSAGE_DYNAMIC) && !excludePacketOutput && SUCCEEDED(status) &&
         device == observedDevice && !shared && buffer && *buffer)
-        mirror->Create(*buffer, length);
+        mirror->Create(*buffer, length, pool == D3DPOOL_MANAGED);
     return status;
 }
 ULONG WINAPI ReleaseVertex(IDirect3DVertexBuffer9* buffer) noexcept
@@ -675,15 +757,19 @@ HRESULT WINAPI ResetDevice(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* conf
         beforeResourceWrite();
     if (device == observedDevice)
     {
+        resetReady.store(false);
         AcquireSRWLockExclusive(&tracker.lock);
         for (auto& pass : tracker.passes)
             ++pass.changes;
         ReleaseSRWLockExclusive(&tracker.lock);
         resetObserver(resetContext);
         if (auto* mirror = capturedBuffers.load(std::memory_order_acquire))
-            mirror->Reset();
+            mirror->DeviceReset();
     }
-    return nativeReset(device, config);
+    const HRESULT result = nativeReset(device, config);
+    if (device == observedDevice)
+        resetReady.store(SUCCEEDED(result));
+    return result;
 }
 
 HRESULT WINAPI LockTexture(IDirect3DTexture9* texture, UINT level, D3DLOCKED_RECT* locked, const RECT* region,
@@ -922,6 +1008,11 @@ bool InstallDevice(IDirect3DDevice9* device, IDirect3DTexture9* sampleTexture, I
         VirtualProtect(hook.slot, sizeof(void*), hook.protection, &unused);
     }
     return gpuInstalled;
+}
+
+bool ResetReady() noexcept
+{
+    return resetReady.load();
 }
 
 bool DeviceHooksIntact(IDirect3DDevice9* device) noexcept

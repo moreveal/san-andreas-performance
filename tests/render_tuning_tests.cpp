@@ -34,6 +34,10 @@ void TestSplitDecisions()
     Check(choice.Use(Pass::World) && !choice.Use(Pass::Grass),
           "CPU saving and GPU regression must be decided separately");
 
+    choice.Pause();
+    Check(choice.Stable(Pass::World) && !choice.Stable(Pass::Grass),
+          "Opening the menu preserves the learned renderer without running a trial");
+
     // Same GPU, different scene density. The dense scene's result cannot carry over.
     for (unsigned i = 0; i < 400; ++i)
     {
@@ -123,6 +127,30 @@ void TestEarlyReplayState()
     Check(!(input == saved), "A changed clipping decision invalidates the range key");
 }
 
+void TestDeviceReset()
+{
+    world_buffer::Mirror mirror;
+    unsigned managed = 42, temporary = 13, locked = 5, copy = 0;
+    mirror.Create(&temporary, 4);
+    mirror.Create(&locked, 4, true);
+    mirror.BeginLock(&locked, 0, 4, false, false);
+    const auto lifetime = mirror.Create(&managed, 4, true);
+    auto lock = mirror.BeginLock(&managed, 0, 4, false, false);
+    mirror.CompleteLock(&managed, lock, true, &managed);
+    auto unlock = mirror.CopyBeforeUnlock(&managed);
+    mirror.CompleteUnlock(&managed, unlock, true);
+    const auto old = mirror.Capture(&managed, 0, 4);
+    Check(bool(old), "Capture before device reset");
+    mirror.DeviceReset();
+    mirror.DeviceReset();
+    Check(!mirror.Lifetime(&temporary) && !mirror.Lifetime(&locked), "Drop transient and locked buffers");
+    Check(mirror.Lifetime(&managed) == lifetime && !mirror.Current(old.Identity()), "Reject stale jobs");
+    auto fresh = mirror.Capture(&managed, 0, 4);
+    Check(fresh.Copy(0, &copy, 4) && copy == managed, "Managed bytes survive repeated resets");
+    mirror.Reset();
+    Check(!mirror.Lifetime(&managed), "Permanent teardown still clears everything");
+}
+
 void TestNoisyFrames()
 {
     for (unsigned scenario = 0; scenario < 3; ++scenario)
@@ -186,6 +214,14 @@ void TestDecode(D3DFORMAT format)
     Check(checkDraw({0, 1, 5, 1, 5, true}), "Capture exactly N+2 source indices with a nonzero base and offset");
     Check(indices == std::vector<std::uint16_t>{0, 1, 2, 1, 2, 2, 2, 2, 3, 2, 4, 3, 3, 4, 4},
           "Preserve winding across degenerate connectors");
+    StaticMeshes cache;
+    bool reused = true;
+    Check(cache.Decode(mesh,decoded,indices,reused) && !reused, "Cold mesh");
+    Check(cache.Decode(mesh,decoded,indices,reused) && reused, "Reused mesh");
+    const auto previous = mesh.Identity();
+    Upload(mirror, vertices);
+    Check(checkDraw({0, 1, 5, 1, 5, true}) && previous != mesh.Identity(), "Recreated buffer at same address");
+    Check(cache.Decode(mesh,decoded,indices,reused) && !reused, "Recreated buffer invalidates mesh");
     Check(decoded.size() == 5 && decoded[0].color == vertices[1].color, "Preserve vertex attributes");
     Check(checkDraw({0, 1, 5, 1, 2, false}) && indices == std::vector<std::uint16_t>{0, 1, 2, 2, 3, 4},
           "Triangle lists remain in order");
@@ -202,6 +238,7 @@ int main()
     TestDependentTuning();
     TestEarlyReplayState();
     TestNoisyFrames();
+    TestDeviceReset();
     TestDecode<std::uint16_t>(D3DFMT_INDEX16);
     TestDecode<std::uint32_t>(D3DFMT_INDEX32);
 }

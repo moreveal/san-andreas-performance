@@ -1,3 +1,6 @@
+#include "features.h"
+#include "menu.h"
+#include "profile.h"
 #include "world_layer.h"
 #include "world_assets.h"
 #include "world_packets.h"
@@ -191,7 +194,11 @@ bool CaptureNativeContracts(Regions& memory) noexcept
     for (const auto& region : kNativeContracts)
     {
         if (!Matches(region, memory))
+        {
+            sap_menu::world = "contract";
+            sap_menu::region = static_cast<unsigned>(region.address);
             return false;
+        }
         std::memcpy(copy, reinterpret_cast<const void*>(region.address), region.size);
         copy += region.size;
     }
@@ -988,6 +995,7 @@ class Renderer
         {
             const auto& span = saved_[i];
             RenderStock(List(), cursor, span.begin);
+            features::UsedOnce(features::Lod);
             RenderSpan(*device_, camera_, span, layers_[i]);
             cursor = span.end;
         }
@@ -1008,6 +1016,7 @@ class Renderer
             InvalidateSpans();
             return index;
         }
+        features::UsedOnce(features::Visible);
         RenderSpan(*device_, camera_, span, layers_[slot]);
         return span.end - 1;
     }
@@ -1224,6 +1233,9 @@ void ResetLayers(void*) noexcept
 
 Renderer* Prepare(Pass pass, int count) noexcept
 {
+    // Baked layers omit native draws, so they cannot rely on command comparison.
+    if (!assets::FullObservation())
+        return nullptr;
     auto* device = Game<IDirect3DDevice9*>(0xC97C28);
     if (!device || count < 16 || count > static_cast<int>(kMaxVisible) ||
         reinterpret_cast<bool(__cdecl*)()>(0x7034F0)())
@@ -1320,6 +1332,7 @@ bool AppendWorldLights(const void* engine, std::vector<std::uint32_t>& words)
 
 bool ReadEarlyReplayInputs(const void* const* entities, unsigned count, Pass pass, world_packets::ReplayInputs& input)
 {
+    SAP_TIME(Validate);
     const auto* engine = Game<const void*>(0xC97B24);
     const auto* heap = Game<const void*>(0xC9A6B0);
     const auto* pipeline = Game<const void*>(0xC02C1C);
@@ -1417,13 +1430,41 @@ struct PacketRanges
 
     bool Prepare(Pass pass, int total, bool tryEarly) noexcept
     {
+        SAP_TIME(Prepare);
         count = slot = 0;
         auto* device = Game<IDirect3DDevice9*>(0xC97C28);
         Regions memory;
-        if (!device || total < 32 || total > static_cast<int>(kMaxVisible) ||
-            !world_packets::Available(device, memory) || !StockLoop(pass, memory) || !NativeContracts(memory) ||
-            !KnownBuildingPipeline() || reinterpret_cast<bool(__cdecl*)()>(0x7034F0)())
+        SAP_EVENT(Trial);
+        if (total < 16 || total > static_cast<int>(kMaxVisible))
+        {
+            SAP_EVENT(SizeSkip);
             return false;
+        }
+        if (!device || !world_packets::Available(device, memory))
+        {
+            SAP_EVENT(DeviceSkip);
+            return false;
+        }
+        if (!StockLoop(pass, memory))
+        {
+            SAP_EVENT(LoopSkip);
+            return false;
+        }
+        if (!NativeContracts(memory))
+        {
+            SAP_EVENT(ContractSkip);
+            return false;
+        }
+        if (!KnownBuildingPipeline())
+        {
+            SAP_EVENT(PipelineSkip);
+            return false;
+        }
+        if (reinterpret_cast<bool(__cdecl*)()>(0x7034F0)())
+        {
+            SAP_EVENT(SceneSkip);
+            return false;
+        }
         world_packets::BeginFrame(Game<unsigned>(0xB7CB4C));
         auto* const* list = List(pass);
         const auto size = static_cast<unsigned>(total);
@@ -1432,14 +1473,18 @@ struct PacketRanges
         for (unsigned i = 0; i < size; ++i)
         {
             Item item;
-            if (!ReadObject(list[i], item, pass, objectPackets, true) ||
+            const bool object = ReadObject(list[i], item, pass, objectPackets, true);
+            if (!object ||
                 !DescribeDraws(item, true, [](const DrawStamp&, const void*, IDirect3DTexture9*) { return true; }))
             {
+                if (object) SAP_EVENT(MaterialSkip);
+                else SAP_EVENT(ObjectSkip);
                 Add(begin, i, draws);
                 begin = i + 1;
                 draws = 0;
                 continue;
             }
+            SAP_EVENT(Eligible);
             draws += item.entry->meshCount;
             const auto length = i + 1 - begin;
             const auto hash = (Address(list[i]) >> 4) * 2654435761u;
@@ -1463,7 +1508,12 @@ struct PacketRanges
     void Add(unsigned begin, unsigned end, unsigned draws) noexcept
     {
         if (count < ranges.size() && end - begin >= 16 && draws >= 32)
+        {
+            SAP_EVENT(Accepted);
             ranges[count++] = {begin, end};
+        }
+        else if (begin < end)
+            SAP_EVENT(ShortRun);
     }
 
     unsigned DrawNext(Pass pass) noexcept
@@ -1488,6 +1538,7 @@ bool useVisiblePackets = false;
 
 unsigned __cdecl RenderVisible(unsigned index, const void* loopFrame, const void* currentEntity) noexcept
 {
+    SAP_TIME(Visible);
     const auto count = Game<int>(0xB76844);
     if (index == 0)
     {
@@ -1497,14 +1548,15 @@ unsigned __cdecl RenderVisible(unsigned index, const void* loopFrame, const void
         if (count < 16 || count > static_cast<int>(kMaxVisible))
             return index;
         const bool packets = frame_tuning::Use(frame_tuning::Pass::World);
-        const bool early = frame_tuning::Use(frame_tuning::Pass::WorldEarly);
+        const bool recording = world_packets::Recording();
+        const bool early = recording && assets::FullObservation() && frame_tuning::Use(frame_tuning::Pass::WorldEarly);
         if (!packets && !early)
             return index;
         Regions memory;
         visibleList = ReadVisibleList(memory, static_cast<unsigned>(count));
         if (!visibleList || visibleList[0] != currentEntity)
             return index;
-        useVisiblePackets = visiblePackets.Prepare(Pass::Visible, count, early);
+        useVisiblePackets = recording && visiblePackets.Prepare(Pass::Visible, count, early);
         if (useVisiblePackets)
         {
             nextVisibleSpan = visiblePackets.Next();
@@ -1576,16 +1628,18 @@ __declspec(naked) void HookVisible()
 
 bool __cdecl RenderLods() noexcept
 {
+    SAP_TIME(Lod);
     if (!performance::IsEnabled())
         return false;
     const auto count = Game<int>(0xB76840);
     if (count < 16 || count > static_cast<int>(kMaxVisible))
         return false;
     const bool packets = frame_tuning::Use(frame_tuning::Pass::Lod);
-    const bool early = frame_tuning::Use(frame_tuning::Pass::LodEarly);
+    const bool recording = world_packets::Recording();
+    const bool early = recording && assets::FullObservation() && frame_tuning::Use(frame_tuning::Pass::LodEarly);
     if (!packets && !early)
         return false;
-    if (lodPackets.Prepare(Pass::Lod, count, early))
+    if (recording && lodPackets.Prepare(Pass::Lod, count, early))
     {
         unsigned cursor = 0;
         auto* const* list = PacketRanges::List(Pass::Lod);
@@ -1732,12 +1786,13 @@ void DrawNativeAlpha(const AlphaLink*& next) noexcept
 
 bool __cdecl RenderAlphaPackets() noexcept
 {
+    SAP_TIME(Alpha);
     auto* const head = reinterpret_cast<const AlphaLink*>(0xC88120);
     auto* next = Game<const AlphaLink*>(0xC88140);
-    if (!alphaPacketsInstalled || !performance::IsEnabled() || next == head)
+    if (!alphaPacketsInstalled || !world_packets::Recording() || !performance::IsEnabled() || next == head)
         return false;
     const bool packets = frame_tuning::Use(frame_tuning::Pass::Alpha);
-    const bool early = frame_tuning::Use(frame_tuning::Pass::AlphaEarly);
+    const bool early = assets::FullObservation() && frame_tuning::Use(frame_tuning::Pass::AlphaEarly);
     if (!packets && !early)
         return false;
     AlphaPlan plan;
@@ -1873,12 +1928,31 @@ void ServiceFrame() noexcept
 bool Install(HMODULE module) noexcept
 {
     Regions memory;
+    for (auto id : {features::Visible, features::Lod, features::Alpha, features::Packets, features::Replay, features::Early})
+        features::Set(id, features::Blocked);
     if (reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) != 0x400000 || !CaptureNativeContracts(memory))
         return false;
     const bool lod = Matches({kLoop, 0x23, 0x1F7055BBC13E8AFCull}, memory);
     const bool visible = Matches({kVisibleHook, 7, 0x00F5A2C408786423ull}, memory) && StockLoop(Pass::Visible, memory);
-    if ((!lod && !visible) || !assets::InstallHooks())
+    const bool alpha = Matches({kAlphaLoop, 0x2E, 0x68F370916BB4174Eull}, memory);
+    sap_menu::world = "loop_mismatch";
+    if (!lod && !visible && !alpha)
         return false;
+
+    // Normal packets compare the actual D3D stream. Only baked layers and
+    // early replay may replace native callbacks, and need every RW observer.
+    const bool full = assets::InstallHooks();
+    if (full)
+        features::Set(features::Assets);
+    features::Set(features::Packets, features::Missing);
+    sap_menu::packets = world_packets::Install(module, &ResetLayers);
+    if (sap_menu::packets)
+        features::Set(features::Packets, features::Waiting);
+    else if (!full)
+    {
+        sap_menu::world = "asset_hooks";
+        return false;
+    }
 
     const auto redirect = [](std::uintptr_t address, unsigned size, void (*hook)()) {
         auto* site = reinterpret_cast<unsigned char*>(address);
@@ -1896,11 +1970,17 @@ bool Install(HMODULE module) noexcept
     };
     lodHookInstalled = lod && redirect(kLoop, 6, &HookLods);
     const bool installedVisible = visible && redirect(kVisibleHook, 7, &HookVisible);
-    if (lodHookInstalled || installedVisible)
+    features::Set(features::Visible, installedVisible ? features::Installed : features::Missing);
+    features::Set(features::Lod, lodHookInstalled ? features::Installed : features::Missing);
+    if (sap_menu::packets)
     {
-        if (world_packets::Install(module, &ResetLayers) && Matches({kAlphaLoop, 0x2E, 0x68F370916BB4174Eull}, memory))
-            alphaPacketsInstalled = redirect(kAlphaLoop, 7, &HookAlpha);
+        alphaPacketsInstalled = alpha && redirect(kAlphaLoop, 7, &HookAlpha);
+        features::Set(features::Alpha, alphaPacketsInstalled ? features::Installed : features::Missing);
     }
-    return lodHookInstalled || installedVisible;
+    const bool any = lodHookInstalled || installedVisible || alphaPacketsInstalled;
+    sap_menu::world = !any ? "redirect_failed" : !full ? "verified_commands" :
+                      lodHookInstalled ? (installedVisible ? "visible_lod" : "lod_only") :
+                      installedVisible ? "visible_only" : "alpha_only";
+    return any;
 }
 } // namespace world_layer
