@@ -1,6 +1,10 @@
 #include "world_compat.h"
 #include "features.h"
 #include "menu.h"
+#ifdef SAP_BENCHMARK
+#include "boot_marker.h"
+#include <cstdio>
+#endif
 #include "profile.h"
 #include "world_packets.h"
 #include "performance_mode.h"
@@ -30,7 +34,11 @@ namespace world_packets
 {
 namespace
 {
+#ifdef SAP_BENCHMARK
+#define SAP_PACKET_STAGE(stage) do { static const bool noted = [] { sap_benchmark::BootMarker(stage); return true; }(); (void)noted; } while (0)
+#else
 #define SAP_PACKET_STAGE(stage) ((void)0)
+#endif
 namespace assets = world_layer::assets;
 using assets::Pass;
 

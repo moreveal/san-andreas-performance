@@ -187,6 +187,9 @@ class Selector
     unsigned phase_ = 0, step_ = 0;
 };
 
+#ifdef SAP_BENCHMARK
+inline unsigned probePackets = 0;
+#endif
 bool Use(Pass pass) noexcept;
 void BeginFrame() noexcept;
 } // namespace frame_tuning

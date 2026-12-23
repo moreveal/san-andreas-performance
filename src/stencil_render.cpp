@@ -3,6 +3,9 @@
 #include "stencil_render.h"
 #include "stencil_d3d9.h"
 #include "shadow_topology.h"
+#ifdef SAP_BENCHMARK
+#include "boot_marker.h"
+#endif
 #include "performance_mode.h"
 #include "frame_tuning.h"
 
@@ -187,6 +190,13 @@ bool DrawPackedVolumes(IDirect3DDevice9& device, const ShadowObject* scene, unsi
                         topology.Indices(), D3DFMT_INDEX16, compact.data(), sizeof(Vec3)));
                     if (!drawn)
                         indexedPath = false;
+#ifdef SAP_BENCHMARK
+                    if (drawn)
+                    {
+                        static const bool observed = [] { sap_benchmark::BootMarker("shadow_indexed"); return true; }();
+                        (void)observed;
+                    }
+#endif
                 }
             }
             catch (const std::bad_alloc&)

@@ -9,6 +9,9 @@
 
 #include "audio_runtime.h"
 #include "presentation.h"
+#ifdef SAP_BENCHMARK
+#include "benchmark_runtime.h"
+#endif
 
 namespace performance
 {
@@ -57,6 +60,12 @@ void PollShortcut() noexcept
 
 bool InForeground() noexcept
 {
+#ifdef SAP_BENCHMARK
+    // The development probe runs on a private desktop. Calculate the same
+    // workload without changing the actual foreground window.
+    if (sap_benchmark::Probe())
+        return true;
+#endif
     return focused.load(std::memory_order_relaxed);
 }
 
@@ -76,6 +85,9 @@ void BeginFrame() noexcept
         focused.store(owner == GetCurrentProcessId(), std::memory_order_relaxed);
         lastWindow = window;
     }
+#ifdef SAP_BENCHMARK
+    if (!sap_benchmark::Probe())
+#endif
         PollShortcut();
     CheckCacheHeadroom();
 

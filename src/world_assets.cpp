@@ -1,4 +1,7 @@
 #include "world_compat.h"
+#ifdef SAP_BENCHMARK
+#include "frame_tuning.h"
+#endif
 #include "menu.h"
 #include "world_assets.h"
 #include "world_packets/buffer_capture.h"
@@ -683,7 +686,11 @@ HRESULT WINAPI CreateVertex(IDirect3DDevice9* device, UINT length, DWORD usage, 
     auto* mirror = capturedBuffers.load(std::memory_order_acquire);
     // RenderWare can allocate declaration-based world streams from dynamic
     // pools. DISCARD, lock revisions and coverage checks still apply.
+#ifdef SAP_BENCHMARK
+    const bool allowDynamic = !fvf && frame_tuning::probePackets;
+#else
     constexpr bool allowDynamic = false;
+#endif
     if (mirror && (!(usage & D3DUSAGE_DYNAMIC) || allowDynamic) && !excludePacketOutput && SUCCEEDED(status) &&
         device == observedDevice && !shared && buffer && *buffer)
         mirror->Create(*buffer, length, pool == D3DPOOL_MANAGED);

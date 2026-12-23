@@ -2,6 +2,18 @@
 #include "rw_cpu.h"
 #include "menu.h"
 #include "profile.h"
+#ifdef SAP_BENCHMARK
+#include "benchmark_runtime.h"
+#include "samp_inputs.h"
+#include "native_tape.h"
+#include "boot_marker.h"
+#include "checkpoints.h"
+#include "offline_transport.h"
+#include "user_directory.h"
+#include "record_config.h"
+#include "game_window.h"
+#include "game_start.h"
+#endif
 #include <windows.h>
 #include <xmmintrin.h>
 #ifdef SAP_PROFILE
@@ -607,10 +619,28 @@ constexpr std::uintptr_t kSpriteInitCall = 0x13E96D;
 void InstallSampObjectOrder() noexcept;
 bool NativePlacementMatches() noexcept;
 
+#ifdef SAP_BENCHMARK
+volatile long preRenderObserved = 0;
+#endif
 void __cdecl ServiceFrame() noexcept
 {
     static const bool menuReady = (sap_menu::Configure(pluginModule), presentation::InstallMenu());
     sap_menu::ready = menuReady;
+#ifdef SAP_BENCHMARK
+    static const bool bootFrame = [] { sap_benchmark::BootMarker("service_frame"); return true; }();
+    (void)bootFrame;
+    if (preRenderObserved)
+    {
+        static const bool observed = [] { sap_benchmark::BootMarker("static_prerender_used"); return true; }();
+        (void)observed;
+    }
+    const auto* benchmarkParams = reinterpret_cast<const D3DPRESENT_PARAMETERS*>(0xC9C040);
+    sap_benchmark::UpdateGameWindow(benchmarkParams->hDeviceWindow, benchmarkParams->Windowed != FALSE);
+    if (sap_benchmark::CaptureNativeFrame())
+        sap_benchmark::CaptureCheckpoint();
+    sap_benchmark::CaptureGameInputs(*reinterpret_cast<const unsigned*>(0xB7CB4C),
+                                     *reinterpret_cast<const float*>(0xB7CB5C));
+#endif
     performance::BeginFrame();
 #ifdef SAP_PROFILE
     static HMODULE profileModule = audioModule;
@@ -1452,6 +1482,9 @@ __declspec(naked) void StaticPreRender()
         jne stock
         cmp byte ptr ds:[04C5562h], 0C3h
         jne stock
+#ifdef SAP_BENCHMARK
+        mov dword ptr [preRenderObserved], 1
+#endif
         movzx eax, word ptr [edx+12h]
         ret
     stock:
@@ -1468,6 +1501,9 @@ void* __fastcall UpdateBasis(const void* src, void*, void* dest) noexcept
         if (!sap_menu::matrixUsed.load(std::memory_order_relaxed))
         {
             sap_menu::matrixUsed.store(true, std::memory_order_relaxed);
+#ifdef SAP_BENCHMARK
+            sap_benchmark::BootMarker("matrix_used");
+#endif
         }
     }
     else
@@ -1486,6 +1522,9 @@ int __cdecl FindBone(const std::byte* hierarchy, int id) noexcept
         if (!sap_menu::bonesUsed.load(std::memory_order_relaxed))
         {
             sap_menu::bonesUsed.store(true, std::memory_order_relaxed);
+#ifdef SAP_BENCHMARK
+            sap_benchmark::BootMarker("bones_used");
+#endif
         }
         return rw_cpu::FindNode(nodes, count, id);
     }
@@ -1497,6 +1536,11 @@ int __cdecl FindBone(const std::byte* hierarchy, int id) noexcept
 void Install(HMODULE module) noexcept
 {
     pluginModule = module;
+#ifdef SAP_BENCHMARK
+    const auto probeMode = settings::Read(module, L"Benchmark", L"ProbePackets");
+    frame_tuning::probePackets = probeMode <= 2 ? probeMode : 0;
+    if (frame_tuning::probePackets) sap_benchmark::BootMarker("packet_diagnostic");
+#endif
     imageBase = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
     if (!imageBase)
         return;
@@ -1536,6 +1580,9 @@ void Install(HMODULE module) noexcept
             if (code && MatchesFunction(0x135FA0, 0xBB, 0x314E396B92DF53B1ull, none))
             {
                 RedirectJump(0x135FA0, &StaticPreRender, 6);
+#ifdef SAP_BENCHMARK
+                sap_benchmark::BootMarker("static_prerender_installed");
+#endif
             }
         }
     }
@@ -1578,6 +1625,9 @@ void Install(HMODULE module) noexcept
             spriteInitTarget = frameTarget;
             RedirectCall(kSpriteInitCall, &SpriteInitHook);
             audioModule = module;
+#ifdef SAP_BENCHMARK
+            sap_benchmark::InstallNativeCapture();
+#endif
             InstallMouse();
             InstallPrelight();
             InstallWorldScanReset();
@@ -1680,7 +1730,42 @@ BOOL WINAPI DllMain(HMODULE module, DWORD reason, LPVOID)
 {
     if (reason == DLL_PROCESS_ATTACH)
     {
+#ifdef SAP_BENCHMARK
+        sap_benchmark::BootMarker("asi_loaded");
+        sap_benchmark::LoadLiveRecordConfig();
+        if (!sap_benchmark::PrepareUserDirectory())
+        {
+            sap_benchmark::BootMarker("user_directory_failed");
+            TerminateProcess(GetCurrentProcess(), 2);
+            return FALSE;
+        }
+        if (!sap_benchmark::PrepareHiddenGameWindow())
+        {
+            sap_benchmark::BootMarker("hidden_window_failed");
+            TerminateProcess(GetCurrentProcess(), 2);
+            return FALSE;
+        }
+        if (!sap_benchmark::PrepareOfflineTransport())
+        {
+            sap_benchmark::BootMarker("offline_transport_failed");
+            // The dev launcher explicitly requests this guard for a fresh
+            // replay fixture. Never continue a failed offline run.
+            TerminateProcess(GetCurrentProcess(), 2);
+            return FALSE;
+        }
+        if (sap_benchmark::OfflineTransportIntact())
+            sap_benchmark::BootMarker("offline_transport_ready");
+        if (!sap_benchmark::PrepareNativeAutoStart())
+        {
+            sap_benchmark::BootMarker("autostart_failed");
+            TerminateProcess(GetCurrentProcess(), 2);
+            return FALSE;
+        }
+#endif
         Install(module);
+#ifdef SAP_BENCHMARK
+        sap_benchmark::BootMarker("asi_install_returned");
+#endif
     }
     return TRUE;
 }

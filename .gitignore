@@ -1,3 +1,13 @@
 /build/
 /.vs/
 /CMakeUserPresets.json
+.env
+.env.*
+__pycache__/
+*.pyc
+SAP-*.csv
+*.sapbench
+*.sapevent
+*.sapctrl
+*.sapchkp
+SAPBenchRecord.ini

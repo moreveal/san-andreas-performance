@@ -114,6 +114,33 @@ add_custom_command(TARGET SanAndreasPerformance POST_BUILD
 
 set_source_files_properties(src/menu.cpp PROPERTIES COMPILE_OPTIONS "/utf-8")
 option(SAP_PROFILE "Enable diagnostic CSV capture" OFF)
+option(SAP_BENCHMARK "Build the private benchmark instrumentation" OFF)
+if(SAP_BENCHMARK)
+    target_sources(SanAndreasPerformance PRIVATE dev/benchmark/runtime.cpp dev/benchmark/samp_inputs.cpp
+        dev/benchmark/snapshot.cpp dev/benchmark/native_tape.cpp dev/benchmark/boot_marker.cpp dev/benchmark/checkpoints.cpp
+        dev/benchmark/offline_transport.cpp dev/benchmark/user_directory.cpp dev/benchmark/record_config.cpp
+        dev/benchmark/game_window.cpp dev/benchmark/game_start.cpp dev/benchmark/runtime_inventory.cpp dev/benchmark/gameplay_init.cpp)
+    set_source_files_properties(dev/benchmark/samp_inputs.cpp dev/benchmark/samp_input_contract_test.cpp dev/benchmark/native_tape.cpp
+        dev/benchmark/offline_transport.cpp dev/benchmark/user_directory.cpp dev/benchmark/game_start.cpp dev/benchmark/gameplay_init.cpp
+        PROPERTIES COMPILE_DEFINITIONS hde32_disasm=kthook_hde32_disasm)
+    target_include_directories(SanAndreasPerformance PRIVATE dev/benchmark src)
+    target_compile_definitions(SanAndreasPerformance PRIVATE SAP_BENCHMARK)
+    target_link_libraries(SanAndreasPerformance PRIVATE ws2_32 iphlpapi)
+    set_target_properties(SanAndreasPerformance PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/private"
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/private")
+    set(SAP_PROFILE ON)
+    add_executable(sapbench_desktop_probe dev/benchmark/desktop_probe.cpp dev/benchmark/snapshot.cpp)
+    target_compile_features(sapbench_desktop_probe PRIVATE cxx_std_17)
+    target_compile_definitions(sapbench_desktop_probe PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_options(sapbench_desktop_probe PRIVATE /W4 /permissive-)
+    target_link_libraries(sapbench_desktop_probe PRIVATE user32 userenv advapi32 ole32)
+    add_executable(sapbench_game_probe dev/benchmark/game_probe.cpp dev/benchmark/game_audio_mute.cpp)
+    target_compile_features(sapbench_game_probe PRIVATE cxx_std_17)
+    target_compile_definitions(sapbench_game_probe PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_options(sapbench_game_probe PRIVATE /W4 /permissive-)
+    target_link_libraries(sapbench_game_probe PRIVATE user32 userenv advapi32 ole32)
+endif()
 if(SAP_PROFILE)
     target_sources(SanAndreasPerformance PRIVATE src/profile.cpp)
     target_compile_definitions(SanAndreasPerformance PRIVATE SAP_PROFILE)
@@ -121,6 +148,33 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    if(SAP_BENCHMARK)
+        find_package(Python3 COMPONENTS Interpreter REQUIRED)
+        add_executable(benchmark_runtime_tests dev/benchmark/runtime_test.cpp dev/benchmark/runtime.cpp)
+        target_include_directories(benchmark_runtime_tests PRIVATE src dev/benchmark)
+        target_compile_definitions(benchmark_runtime_tests PRIVATE SAP_PROFILE SAP_BENCHMARK_TEST)
+        target_compile_features(benchmark_runtime_tests PRIVATE cxx_std_17)
+        target_compile_options(benchmark_runtime_tests PRIVATE /W4 /permissive-)
+        add_test(NAME benchmark_runtime_tests COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/dev/benchmark/test_sapbench.py"
+            "$<TARGET_FILE:benchmark_runtime_tests>" "${CMAKE_CURRENT_BINARY_DIR}")
+        add_executable(benchmark_samp_input_contract_tests dev/benchmark/samp_input_contract_test.cpp)
+        target_compile_features(benchmark_samp_input_contract_tests PRIVATE cxx_std_17)
+        target_compile_options(benchmark_samp_input_contract_tests PRIVATE /W4 /permissive-)
+        target_compile_definitions(benchmark_samp_input_contract_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+        target_link_libraries(benchmark_samp_input_contract_tests PRIVATE kthook)
+        add_test(NAME benchmark_samp_input_contract_tests COMMAND benchmark_samp_input_contract_tests)
+        add_executable(benchmark_gameplay_init_contract_tests dev/benchmark/gameplay_init_contract_test.cpp)
+        target_compile_features(benchmark_gameplay_init_contract_tests PRIVATE cxx_std_17)
+        target_compile_options(benchmark_gameplay_init_contract_tests PRIVATE /W4 /permissive-)
+        add_test(NAME benchmark_gameplay_init_contract_tests COMMAND benchmark_gameplay_init_contract_tests)
+        find_program(SAP_LUAJIT_EXECUTABLE luajit)
+        if(SAP_LUAJIT_EXECUTABLE)
+            add_test(NAME benchmark_semantic_tape_tests COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/dev/benchmark/test_session.py" "${SAP_LUAJIT_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/dev/benchmark/lua" "${CMAKE_CURRENT_BINARY_DIR}")
+        endif()
+    endif()
     add_executable(compat_tests tests/compat_tests.cpp)
     target_include_directories(compat_tests PRIVATE src)
     add_test(NAME compat_tests COMMAND compat_tests)

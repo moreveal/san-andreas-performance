@@ -2,6 +2,10 @@
 #include "features.h"
 #include "profile.h"
 #include "menu.h"
+#ifdef SAP_BENCHMARK
+#include "benchmark_runtime.h"
+#include "native_tape.h"
+#endif
 #include <algorithm>
 #include <cstdio>
 #include <cwchar>
@@ -166,6 +170,32 @@ bool Init(HMODULE module)
 void Begin(HMODULE module, bool focused, bool on, unsigned width, unsigned height, int nearCount, int farCount,
            unsigned paths) noexcept
 {
+#ifdef SAP_BENCHMARK
+    if (sap_benchmark::Active())
+    {
+        if (!owner.load())
+            owner.store(GetCurrentThreadId());
+        if (owner.load() != GetCurrentThreadId())
+            return;
+        const auto now = Now();
+        sap_benchmark::FrameBoundary(current, now, focused, on, width, height);
+        current = {};
+        current.on = on;
+        current.width = width;
+        current.height = height;
+        current.nearby = nearCount >= 0 && nearCount <= 65535 ? nearCount : 0;
+        current.distant = farCount >= 0 && farCount <= 65535 ? farCount : 0;
+        current.paths = paths;
+        current.detailed = focused && sap_benchmark::Detailed();
+        return;
+    }
+    if (sap_benchmark::NativeInputRecordingActive())
+    {
+        current = {};
+        current.on = on;
+        return;
+    }
+#endif
     static const bool ready = Init(module);
     if (!ready)
     {
