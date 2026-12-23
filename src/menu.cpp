@@ -324,6 +324,13 @@ void Panel()
         d->AddCircleFilled(pt(655-width(stateLabels[st],regular),y+20),3*s,color);
     }
     d->AddLine(pt(20,442),pt(672,442),edge);
+    if (hit(18,132,220,174))
+    {
+        const auto* tip=tr("FPS игры. Генерация кадров недоступна, пока сцена и интерфейс выводятся вместе.",
+                           "Game FPS. Frame generation is unavailable while the scene and UI share the same output.");
+        d->AddText(regular,regular->FontSize,pt(22,444),fg,tip,nullptr,648*s);
+        return;
+    }
     if (hovered==Assets && chainReady)
     {
         text(22,456,tr("RpGeometryLock: предыдущий обработчик сохранён.",
