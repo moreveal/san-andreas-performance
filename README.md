@@ -58,6 +58,10 @@ An earlier off segment recorded a 4.96 s pause, including 4.95 s after ShowRaste
 
 A separate 2560×1440 trace on a modified installation recorded 27 stalls over 50 ms across 26,568 intervals, including seven with optimizations disabled. The longest interval was 835.53 ms with 46.88 ms of main-thread CPU time. The world optimization declined an incompatible render callback. The cause of the waits remains open.
 
+A later DEV recording included startup. SAP installation took 380 ms. Two early intervals spent 1.81 and 2.05 seconds on the main thread. After the first ten seconds, all five stalls over 50 ms coincided with over 1 MiB of process reads. Only 26 of 24,544 intervals crossed that read threshold. These counts include cached and asynchronous I/O. They cannot establish disk latency or name the responsible module.
+
+SAP now checks forward and reverse collision scans independently. A patched group selector leaves grouped scans on the original path. If the game audio factory is redirected or cannot be verified, SAP leaves audio handling to the existing backend. Live activation, impact on exit stability and performance on this configuration remain unverified.
+
 ### CPU microbenchmarks
 
 On an i7-14700KF (Win32 Release, seed 42), sorting 1,000 shuffled SA-MP object keys took 31.1–32.5 µs at p95 with comparison sort and 7.0 µs with stable radix sort (three alternating pairs of 2,048 samples). SAP keeps comparison sort for small or nearly ordered lists. This measures key sorting only. Live activation and frame-time impact remain unverified.

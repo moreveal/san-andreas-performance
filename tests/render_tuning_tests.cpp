@@ -96,6 +96,13 @@ void TestGainMeter()
         probe.Advance(200,now+3200,scene);
         Check(!probe.Native() && !probe.result.valid, "Abort on a stall");
     }
+    probe.Advance(0, now, scene);
+    for (unsigned i = 0; i < 7; ++i) probe.Advance(4, ++now, scene);
+    Check(probe.Native(), "Enter reference on stable view");
+    auto moved = scene;
+    moved.heading += .9f;
+    probe.Advance(5, ++now, moved);
+    Check(!probe.Native() && !probe.result.valid, "Stop native sample immediately on camera turn");
     Meter noisy;
     for (unsigned i=0; i<11; ++i) noisy.Sample(Meter::Off, i%2 ? 10 : 30, ++now, scene);
     Check(!noisy.last[Meter::Off].ms, "Discard noisy windows");

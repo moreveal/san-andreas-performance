@@ -242,6 +242,12 @@ int main()
         params.BackBufferHeight = 1440;
         if (FAILED(device->Reset(&params))) return 10;
         sap_menu::open = true;
+        // Render a known pair so preview captures exercise the percentage layout.
+        auto& comparison = sap_menu::probe;
+        comparison.Advance(0, 0, {});
+        for (unsigned i = 1; i <= 14; ++i)
+            comparison.Advance(comparison.Native() ? 6.25 : 5., i*5, {});
+        if (!comparison.result.valid || comparison.result.percent != 25) return 49;
         device->Clear(0, nullptr, D3DCLEAR_TARGET, 0xFF202632, 1, 0);
         mouse(0, 0, false);
         IDirect3DSurface9 *target{}, *copy{};
