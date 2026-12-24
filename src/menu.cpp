@@ -320,7 +320,7 @@ void Panel()
         sprintf_s(str,tr("%s  %+.1f%%   %u с назад","%s  %+.1f%%   %us ago"),scope,result.percent,age);
     }
     else if (!active) strcpy_s(str,tr("Выключено","Off"));
-    else sprintf_s(str,"A/B  %u / %u",probe.step,2*GainMeter::MenuProbe::block);
+    else sprintf_s(str,"A/B  %u / %u",probe.step,GainMeter::MenuProbe::frames);
     const auto tone=!live.valid?muted:result.percent>=0?mint:amber;
 #ifndef SAP_PROFILE
     text(16,149,tr("Изменение FPS","FPS change"),regular,muted);

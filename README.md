@@ -22,11 +22,11 @@ To uninstall, close the game and remove the ASI. You can also remove its optiona
 
 The menu updates FPS and mean frame time after each game frame over a rolling 100 ms window. The graph refreshes up to 40 times per second. One switch controls all optimizations.
 
-Open the menu to see an automatic FPS estimate. SAP measures seven optimized and seven native-path frames, discards the first two of each block and compares medians. A stable scene can show its first result in 14 frames. Live values then update in five-frame blocks, with a new reference after 2.5 seconds. Scene changes and noisy samples can delay the estimate.
+Open the menu to see an automatic FPS estimate. SAP compares three seven-frame blocks in order (optimized, native, optimized). It discards two warm-up frames per block and compares the native median with the mean of the two optimized medians. A stable scene can show its first result in 21 frames. Each result stays on screen for at least 1.5 seconds while the menu stays open in the same mode. Noisy blocks, camera movement and drift between optimized blocks can delay the next estimate.
 
 Both sides include the menu. The comparison covers switchable hot paths. Audio, input, weather timing, presentation and installed hooks stay in place. The master switch always reflects your choice. No extra native trials run with the menu closed.
 
-A background comparison may appear while the menu gathers its first pair. **Shadows** covers just automatic shadow trials. A grey value with an age refers to a previous scene. Negative values mean slower frames with the optimizations.
+A background comparison may appear while the menu gathers its first pair. **Shadows** covers just automatic shadow trials. A grey value with an age refers to a previous scene. A negative value means the optimized samples were slower in that comparison. Small differences can be noise.
 
 Drag the header to move the menu. SAP follows the Windows display language when available and falls back to English. Choose **RU** or **EN** to save an override. Set `Language=auto` under `[Menu]` to follow Windows again.
 
@@ -61,6 +61,10 @@ A separate 2560×1440 trace on a modified installation recorded 27 stalls over 5
 A later DEV recording included startup. SAP installation took 380 ms. Two early intervals spent 1.81 and 2.05 seconds on the main thread. After the first ten seconds, all five stalls over 50 ms coincided with over 1 MiB of process reads. Only 26 of 24,544 intervals crossed that read threshold. These counts include cached and asynchronous I/O. They cannot establish disk latency or name the responsible module.
 
 SAP now checks forward and reverse collision scans independently. A patched group selector leaves grouped scans on the original path. If the game audio factory is redirected or cannot be verified, SAP leaves audio handling to the existing backend. Live activation, impact on exit stability and performance on this configuration remain unverified.
+
+### Menu estimator check
+
+Feeding 24,544 unchanged-mode frame intervals to both estimators reduced the median absolute apparent change from 5.82% to 2.24%. The new estimate still had 9.62% absolute error at p95 in this check. This tests measurement noise only. It does not measure an FPS improvement.
 
 ### CPU microbenchmarks
 

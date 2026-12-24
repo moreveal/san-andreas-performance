@@ -245,7 +245,7 @@ int main()
         // Render a known pair so preview captures exercise the percentage layout.
         auto& comparison = sap_menu::probe;
         comparison.Advance(0, 0, {});
-        for (unsigned i = 1; i <= 14; ++i)
+        for (unsigned i = 1; i <= 21; ++i)
             comparison.Advance(comparison.Native() ? 6.25 : 5., i*5, {});
         if (!comparison.result.valid || comparison.result.percent != 25) return 49;
         device->Clear(0, nullptr, D3DCLEAR_TARGET, 0xFF202632, 1, 0);

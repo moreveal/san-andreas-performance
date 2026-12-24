@@ -25,7 +25,8 @@ struct GainMeter
     struct Result { double percent{}; bool valid{}, shadows{}; };
     struct MenuProbe
     {
-        static constexpr unsigned warmup = 2, samples = 5, block = warmup + samples;
+        static constexpr unsigned warmup = 2, samples = 5, block = warmup + samples, frames = 3*block;
+        static constexpr std::uint64_t holdMs = 1500;
         Scene anchor{};
         std::array<double, samples> times{};
         unsigned step{};
@@ -36,13 +37,16 @@ struct GainMeter
 
         bool Native() const noexcept { return running && step >= block && step < 2*block; }
 
-        // Called before a frame. ms belongs to the path selected on the previous call.
+        // Bracket stock with two nearby optimized blocks. Never compare a live
+        // frame against a seconds-old reference while the view is moving.
         void Advance(double ms, std::uint64_t now, const Scene& scene) noexcept
         {
+            if (now < refresh) return;
             if (!running)
             {
                 running = true;
                 anchor = scene;
+                step = 0;
                 return;
             }
             if (!anchor.Matches(scene) || !(ms > 0 && ms < 100))
@@ -50,33 +54,27 @@ struct GainMeter
                 *this = {};
                 return;
             }
-            if (step >= block*2 && now >= refresh)
-            {
-                step = 0;
-                anchor = scene;
-                return;
-            }
-            const unsigned pos = step < 3*block ? step%block : warmup + (step-3*block)%samples;
-            ++step;
+            const unsigned pos = step++ % block;
             if (pos < warmup) return;
             times[pos-warmup] = ms;
             if (pos+1 != block) return;
-            auto sorted = times;
-            std::sort(sorted.begin(), sorted.end());
-            const double mid = sorted[samples/2];
-            if (sorted[3]-sorted[1] > mid*.35)
+            std::sort(times.begin(),times.end());
+            const double mid = times[samples/2];
+            if (times[3]-times[1] > mid*.25)
             {
-                if (step <= 2*block) *this = {};
+                *this = {};
                 return;
             }
             if (step == block) { fast = mid; return; }
-            if (step == 2*block)
+            if (step == 2*block) { stock = mid; return; }
+            if (std::abs(fast-mid) > .10*(std::min)(fast,mid))
             {
-                stock = mid;
-                refresh = now+2500;
+                *this = {};
+                return;
             }
-            else fast = mid;
-            result = {(stock/fast-1)*100, true, false};
+            result = {(stock/((fast+mid)*.5)-1)*100, true, false};
+            running = false;
+            refresh = now + holdMs;
         }
     };
     Result recent{};

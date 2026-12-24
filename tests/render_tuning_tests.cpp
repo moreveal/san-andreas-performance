@@ -83,16 +83,18 @@ void TestGainMeter()
     {
         probe = {};
         probe.Advance(0,now,scene);
-        for (unsigned i=0; i<14; ++i)
+        for (unsigned i=0; i<21; ++i)
         {
-            Check(probe.Native()==(i>=7), "Only seven native frames per menu pair");
-            probe.Advance(i>=7?8:fast,++now,scene);
+            const bool native = i>=7 && i<14;
+            Check(probe.Native()==native, "Only the middle block is native");
+            probe.Advance(native?8:fast,++now,scene);
         }
-        Check(probe.result.valid && std::abs(probe.result.percent-(8/fast-1)*100)<.01, "Quick A/B with no stencil path");
-        for (unsigned i=0; i<7; ++i) probe.Advance(8,++now,scene);
-        Check(probe.result.percent==0, "Live update after five frames");
-        probe.Advance(8,now+3000,scene);
-        Check(!probe.result.shadows && probe.step==0 && !probe.Native(), "Refresh starting on the fast path");
+        Check(probe.result.valid && std::abs(probe.result.percent-(8/fast-1)*100)<.01, "Matched gain without shadows");
+        const auto shown = probe.result.percent;
+        for (unsigned i=1; i<1500; ++i) probe.Advance(8,now+i,scene);
+        Check(probe.result.percent==shown && !probe.Native() && !probe.running, "Hold the number with no extra probes");
+        probe.Advance(8,now+1500,scene);
+        Check(probe.step==0 && !probe.Native() && probe.running, "Refresh starting on the fast path");
         probe.Advance(200,now+3200,scene);
         Check(!probe.Native() && !probe.result.valid, "Abort on a stall");
     }
@@ -103,6 +105,9 @@ void TestGainMeter()
     moved.heading += .9f;
     probe.Advance(5, ++now, moved);
     Check(!probe.Native() && !probe.result.valid, "Stop native sample immediately on camera turn");
+    probe.Advance(0,now,scene);
+    for (unsigned i=0; i<21; ++i) probe.Advance(i<14 ? 4 : 6,++now,scene);
+    Check(!probe.result.valid && !probe.Native(), "Reject drift instead of displaying a false loss");
     Meter noisy;
     for (unsigned i=0; i<11; ++i) noisy.Sample(Meter::Off, i%2 ? 10 : 30, ++now, scene);
     Check(!noisy.last[Meter::Off].ms, "Discard noisy windows");
