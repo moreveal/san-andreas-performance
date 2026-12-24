@@ -5,6 +5,18 @@ The default public module contains none of the benchmark sources or dependencies
 The benchmark ASI is built under the private output directory and retains the
 normal ASI and INI names.
 
+## Fast sequential iterations
+
+Set `SAP_BENCH_RECYCLE` to the **name** of a completed sibling run before
+preparing a new full replay. This consumes the old fixture. Finish any
+`compare-replays` verification on it first. Its reports and measurements
+remain available, but you cannot launch or requalify it afterwards. Use
+separate donors or omit the option for A/B pairs that must coexist.
+Only private copies of large audio, model and animation files are moved.
+Scripts, executables, configs and logs are never shared. Staging and launch
+still verify all dependency hashes. A changed asset fails verification.
+Clear the variable for a cold rebuild or after an interrupted transfer.
+
 ## Short replay workflow
 
 Use **only short clips** for iteration. Set `SAP_GAME_ROOT` to the local game

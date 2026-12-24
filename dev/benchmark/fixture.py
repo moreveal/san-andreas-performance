@@ -2,6 +2,7 @@
 
 import json
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 import struct
 import os
 import shutil
@@ -230,12 +231,15 @@ def config_contains_account_data(path):
 
 
 def build_full_inventory(root, paths):
-    entries = []
-    for name in sorted(paths, key=str.casefold):
+    def describe(name):
         path = root / name
         if not path.is_file() or reparse(path):
             raise ValueError(f"missing or redirected full fixture dependency: {name}")
-        entries.append({"path": name, "sha256": sha256_file(path)})
+        return {"path": name, "sha256": sha256_file(path)}
+
+    # Keep manifest ordering deterministic. Read independent files in parallel.
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        entries = list(workers.map(describe, sorted(paths, key=str.casefold)))
     digest = hashlib.sha256(json.dumps(entries, sort_keys=True).encode("utf-8")).hexdigest()
     return digest, entries
 
@@ -279,6 +283,51 @@ def full_source_files(source):
     return copied, exclusions
 
 
+def recycle_root(source, destination):
+    """Consume only a completed sibling replay explicitly named by the caller."""
+    tag = os.environ.get("SAP_BENCH_RECYCLE", "")
+    if not tag:
+        return None
+    if not tag.isascii() or not all(c.isalnum() or c in "-_" for c in tag):
+        raise ValueError("SAP_BENCH_RECYCLE must be a sibling run name")
+    run = destination.parent.parent / tag
+    old = run / "fixture"
+    if (old == destination or reparse(run) or reparse(old) or old.resolve(strict=True) != old
+            or source == old or source.is_relative_to(old) or old.is_relative_to(source)):
+        raise ValueError("unsafe replay donor")
+    marker = json.loads((old / MARKER).read_text(encoding="utf-8"))
+    plan = json.loads((run / "replay-plan.json").read_text(encoding="utf-8"))
+    report = json.loads((run / "run-report.json").read_text(encoding="utf-8"))
+    if (marker.get("kind") != "session_replay_fixture" or marker.get("source") != str(source)
+            or plan.get("fixture") != str(old) or plan.get("fixture_marker") != marker
+            or report.get("kind") != "replay_run" or report.get("directory") != str(run)):
+        raise ValueError("expected a completed full replay from the same installation")
+    return old, {row["path"] for row in marker["dependency_files"]}
+
+
+def transfer_asset(donor, relative, target):
+    if not donor:
+        return False
+    root, names = donor
+    rel = Path(relative)
+    if (relative not in names or rel.is_absolute() or rel.drive or ".." in rel.parts
+            or rel.parts[0].casefold() not in ("audio", "models", "anim")
+            or rel.suffix.casefold() not in ("", ".img", ".txd")):
+        return False
+    asset = root / rel
+    if not asset.is_file() or asset.stat().st_size < 1024 * 1024:
+        return False
+    if (asset.resolve(strict=True) != asset or reparse(asset) or asset.stat().st_nlink != 1
+            or any(reparse(parent) for parent in asset.parents if parent.is_relative_to(root))):
+        raise ValueError("redirected or shared replay asset")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists() or target.parent.resolve(strict=True) != target.parent:
+        raise ValueError("unexpected replay asset destination")
+    # Same-volume rename only. There are no hardlinks to a live game or another run.
+    asset.rename(target)
+    return True
+
+
 def stage_full_fixture(game_root, asi, ini, destination, kind, lua_root=None, backend_override=None):
     if kind not in {"record", "replay"}:
         raise ValueError("unsupported fixture kind")
@@ -306,8 +355,16 @@ def stage_full_fixture(game_root, asi, ini, destination, kind, lua_root=None, ba
             raise ValueError("expected a single recorded root DXVK wrapper")
         copied.remove(wrappers[0])
         exclusions.append({"path": wrappers[0], "reason": "recorded_dxvk_wrapper_omitted_for_native_backend"})
-    for relative in copied:
-        copy_checked(source / relative, destination / relative)
+    donor = recycle_root(source, destination) if kind == "replay" else None
+    def stage_one(relative):
+        if not transfer_asset(donor, relative, destination / relative):
+            copy_checked(source / relative, destination / relative)
+    if donor:
+        with ThreadPoolExecutor(max_workers=6) as workers:
+            list(workers.map(stage_one, copied))
+    else:
+        for relative in copied:
+            stage_one(relative)
     for name in ("sapbench_tape.lua", "sapbench_events.lua"):
         relative = f"moonloader/lib/{name}"
         copy_checked(lua_root / name, destination / relative)

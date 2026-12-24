@@ -29,6 +29,33 @@ class AssetRootTests(unittest.TestCase):
                 full_source_files(Path('.'))
 
 
+class RecycledAssetsTests(unittest.TestCase):
+    def test_only_large_unshared_assets_transfer_and_rehash(self):
+        from fixture import transfer_asset, build_full_inventory
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            old, new = root / 'old', root / 'new'
+            (old / 'models').mkdir(parents=True)
+            rel = 'models/world.img'
+            asset = old / rel
+            asset.write_bytes(b'a' * 1048576)
+            donor = (old, {rel, 'models/plugin.asi', '../world.img'})
+            before = build_full_inventory(old, [rel])
+            self.assertFalse(transfer_asset(donor, 'models/plugin.asi', new / 'plugin.asi'))
+            self.assertFalse(transfer_asset(donor, '../world.img', new / 'world.img'))
+            self.assertTrue(transfer_asset(donor, rel, new / rel))
+            self.assertFalse(asset.exists())
+            self.assertEqual(before, build_full_inventory(new, [rel]))
+            (new / rel).write_bytes(b'changed')
+            self.assertNotEqual(before, build_full_inventory(new, [rel]))
+
+    def test_reject_donor_path(self):
+        from fixture import recycle_root
+        with patch.dict('os.environ', {'SAP_BENCH_RECYCLE': '../game'}):
+            with self.assertRaises(ValueError):
+                recycle_root(Path('game'), Path('run/fixture'))
+
+
 class ReplayContractTests(unittest.TestCase):
     def test_replay_observation_mode(self):
         with tempfile.TemporaryDirectory() as directory:
