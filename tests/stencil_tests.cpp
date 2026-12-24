@@ -5,6 +5,7 @@
 #include "rw_cpu.h"
 #include "samp_order.h"
 #include "attachment_mask.h"
+#include "render_cache.h"
 #include "weather_emission.h"
 #include "world_packets/device_route.h"
 
@@ -200,6 +201,52 @@ void TestVolumeBatches()
     });
     Require(batches == 3 && consumed == positions.size() - 2, "Incomplete shadow triangle submitted");
 }
+void TestRenderCaches()
+{
+    render_cache::ResourceSet resources;
+    std::array<unsigned, render_cache::ResourceSet::slots / 2 + 1> keys{};
+    for (unsigned i = 0; i + 1 < keys.size(); ++i)
+    {
+        Require(resources.Find(&keys[i], true), "Resource insertion");
+        Require(resources.Find(&keys[i], true), "Repeated geometry resource");
+    }
+    Require(resources.size == keys.size() - 1 && !resources.Find(&keys.back(), true), "Bounded watch");
+    for (unsigned i = 0; i + 1 < keys.size(); ++i)
+        Require(resources.Find(&keys[i], false), "Resource collision lost a dependency");
+    resources.Clear();
+    Require(!resources.Find(keys.data(), false) && resources.size == 0, "Watch reset");
+
+    render_cache::TextureChecks checks;
+    unsigned queries = 0;
+    auto valid = [&] { ++queries; return true; };
+    auto rejected = [&] { ++queries; return false; };
+    Require(checks.Accept(nullptr, valid) && !queries, "No descriptor for empty material");
+    Require(!checks.Accept(&keys[0], rejected) && !checks.Accept(&keys[0], rejected), "Failed queries must retry");
+    Require(checks.Accept(&keys[0], valid) && checks.Accept(&keys[0], valid) && queries == 3, "Shared texture");
+    Require(!render_cache::TextureChecks{}.Accept(&keys[0], rejected), "Descriptor reused across passes");
+
+    render_cache::TextBuckets<8> buckets;
+    std::array<unsigned, 8> values{};
+    bool hit{};
+    auto find = [&](unsigned key) {
+        return buckets.Lookup(0, [&](unsigned i) { return values[i] != 0; },
+                              [&](unsigned i) { return values[i] == key; }, hit);
+    };
+    for (unsigned key = 1; key <= 4; ++key)
+    {
+        const auto i = find(key);
+        Require(!hit && !values[i], "Text collision evicted another label");
+        values[i] = key;
+    }
+    for (unsigned key = 1; key <= 4; ++key)
+        Require(values[find(key)] == key && hit, "Text cache full-key match");
+    values[0] = 0;
+    Require(find(4) == 3 && hit, "Lookup after font invalidation");
+    Require(find(5) == 0 && !hit, "Free text slot not reused");
+    values[0] = 5;
+    const auto first = find(6);
+    Require(!hit && first < 4 && find(7) != first, "Text victims rotate within one bucket");
+}
 } // namespace
 
 int main()
@@ -241,6 +288,7 @@ int main()
             flags[i + 1] = (mask & (1u << i)) ? (i % 2 ? 0x80000000u : 0x10000u) : 0;
         Require(samp_objects::AttachmentMask(flags.data() + 1) == mask, "Attachment slot mask");
     }
+    TestRenderCaches();
     TestOrder();
     TestSaturation();
     TestSides();

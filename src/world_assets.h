@@ -1,5 +1,6 @@
 #pragma once
 
+#include "render_cache.h"
 #include <cstddef>
 #include <cstdint>
 #include <d3d9.h>
@@ -30,6 +31,7 @@ bool FullObservation() noexcept;
 bool HooksIntact() noexcept;
 bool HooksIntact(world_packets::device_route::Regions& memory) noexcept;
 bool Watch(Pass pass, const void* const* resources, std::size_t count) noexcept;
+std::uint64_t PublishWatch(Pass pass, const render_cache::ResourceSet& prepared) noexcept;
 Revision Current(Pass pass) noexcept;
 
 class CacheLease

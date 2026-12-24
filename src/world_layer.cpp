@@ -988,23 +988,23 @@ class Renderer
         }
 
         std::swap(saved_, next_);
-        watched_.clear();
+        watched_.Clear();
         for (unsigned i = 0; i < nextCount_; ++i)
         {
-            const auto& part = saved_[i];
-            watched_.insert(watched_.end(), part.resources.begin(), part.resources.end());
+            for (const auto* resource : saved_[i].resources)
+            {
+                if (!resource) continue;
+                SAP_TRACE_ADD(resourceRefs, 1);
+                if (!watched_.Find(resource, true))
+                {
+                    retryFrames_ = 15;
+                    return false;
+                }
+            }
         }
-        std::sort(watched_.begin(), watched_.end(), std::less<const void*>{});
-        watched_.erase(std::unique(watched_.begin(), watched_.end()), watched_.end());
-        if (assets::Watch(pass_, watched_.data(), watched_.size()))
-        {
-            savedCount_ = nextCount_;
-            version_ = assets::Current(pass_).content;
-        }
-        else
-        {
-            retryFrames_ = 15;
-        }
+        SAP_TRACE_ADD(uniqueResources, watched_.size);
+        version_ = assets::PublishWatch(pass_, watched_);
+        savedCount_ = nextCount_;
         return false;
     }
 
@@ -1088,14 +1088,18 @@ class Renderer
                            [&](const Span& span) { return CheckSpan(span, count); });
     }
 
-    bool AddToRun(const Item& item)
+    bool AddToRun(const Item& item, render_cache::TextureChecks& checks)
     {
         if (!DescribeDraws(item, observed_,
                            [&](const DrawStamp& stamp, const void* raster, IDirect3DTexture9* texture) {
-                               D3DSURFACE_DESC surface{};
-                               if (run_.draws.size() >= kMaxDraws ||
-                                   (texture && (FAILED(texture->GetLevelDesc(0, &surface)) ||
-                                                (surface.Usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)))))
+                               if (run_.draws.size() >= kMaxDraws) return false;
+                               if (texture) SAP_TRACE_ADD(textureRefs, 1);
+                               if (!checks.Accept(texture, [&] {
+                                       SAP_TRACE_ADD(textureQueries, 1);
+                                       D3DSURFACE_DESC surface{};
+                                       return SUCCEEDED(texture->GetLevelDesc(0, &surface)) &&
+                                           !(surface.Usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL));
+                                   }))
                                    return false;
                                run_.draws.push_back(stamp);
                                run_.resources.push_back(raster);
@@ -1117,6 +1121,8 @@ class Renderer
     void SelectSpans(unsigned count, unsigned limit)
     {
         nextCount_ = 0;
+        if (!limit || count < 10) return;
+        render_cache::TextureChecks checks;
         for (auto& span : next_)
             span.Clear();
         run_.Clear();
@@ -1131,7 +1137,8 @@ class Renderer
         {
             Item item;
             const auto drawSize = run_.draws.size(), resourceSize = run_.resources.size();
-            if (i < count && ReadObject(visible[i], item, pass_) && FarPlaneSafe(farEquation, item) && AddToRun(item))
+            if (i < count && ReadObject(visible[i], item, pass_) && FarPlaneSafe(farEquation, item) &&
+                AddToRun(item, checks))
                 continue;
 
             run_.draws.resize(drawSize);
@@ -1233,7 +1240,7 @@ class Renderer
     std::array<CachedSpan, kMaxSpans> layers_;
     std::array<Span, kMaxSpans> saved_, next_;
     Span run_;
-    std::vector<const void*> watched_;
+    render_cache::ResourceSet watched_;
     unsigned savedCount_ = 0, nextCount_ = 0, retryFrames_ = 0;
     std::uint64_t version_ = 0;
     ULONGLONG retryInitAt_ = 0;

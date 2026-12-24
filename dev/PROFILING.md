@@ -12,6 +12,7 @@ The DEV build saves two CSV files per process under **Documents / GTA San Andrea
 
 - `SAP-YYYYMMDD-HHMMSS-PID.csv` contains window summaries, disabled feature names, hook status and timing samples. A blank 1% low means fewer than 100 intervals in that window.
 - `SAP-YYYYMMDD-HHMMSS-PID-frames.csv` preserves frame order, game frame number, resolution, camera position and heading, near and LOD list sizes, observed SA-MP object sort items, attachment queries, font calls and cache hits. These are counts at instrumented sites. They cannot establish how many players were visible. CPU timers are sampled on roughly one frame in eight. Empty timing fields mean the frame was unsampled.
+- Compare `resource_refs` and `unique_resources` to see how much duplicate geometry and material tracking was removed during successful layer selections. Compare `texture_refs` and `texture_queries` for repeated texture descriptors. These counts apply to eligible world layers only. They can stay at zero with a moving camera or an incompatible pipeline.
 - Match rows by segment and disabled mask. Each resumed interval starts a new segment. For a route, compute percentiles from frame_ms and divide 1000 by the mean of the slowest 1% of intervals, rounding the count up. Check dropped frames and compare segments with similar camera paths and scene counts.
 
 The world_install, contract_address and packet_install fields record world installation, the first failing compatibility check in hex, and packet bootstrap installation.

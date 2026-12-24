@@ -20,6 +20,7 @@ struct Sample
 {
     long long ticks;
     unsigned frame, nearby, lods, paths, objects, attachments, text, hits;
+    unsigned resourceRefs, uniqueResources, textureRefs, textureQueries;
     float x, y, z, heading;
     bool detailed;
     long long service, visible, lod, alpha, grass, stencil, textTime, show, wait;
@@ -37,7 +38,8 @@ struct Window
     void Add(const Frame& f)
     {
         rows[frames] = {f.ticks, f.gameFrame, f.nearby, f.distant, f.paths, f.sortObjects,
-            f.attachmentQueries, f.textDraws, f.textReuses, f.camera[0], f.camera[1], f.camera[2], f.heading,
+            f.attachmentQueries, f.textDraws, f.textReuses,
+            f.resourceRefs, f.uniqueResources, f.textureRefs, f.textureQueries, f.camera[0], f.camera[1], f.camera[2], f.heading,
             f.detailed, f.value[Service], f.value[Visible], f.value[Lod], f.value[Alpha], f.value[Grass],
             f.value[Stencil], f.value[Text], f.value[Show], f.value[Wait]};
         times[frames++] = f.ticks;
@@ -90,7 +92,8 @@ bool SaveFrames(const wchar_t* summary, const Window& w)
     if (!std::ftell(out))
         std::fputs("segment,window_end_s,game_frame,frame_ms,on,disabled_mask,width,height,nearby,lods,"
                    "camera_x,camera_y,camera_z,heading,paths,sort_items,attachment_queries,text_calls,text_hits,"
-                   "sampled,service_us,visible_us,lod_us,alpha_us,grass_us,stencil_us,text_us,show_us,drain_us\n", out);
+                   "sampled,service_us,visible_us,lod_us,alpha_us,grass_us,stencil_us,text_us,show_us,drain_us,"
+                   "resource_refs,unique_resources,texture_refs,texture_queries\n", out);
     const auto& t = w.totals;
     for (unsigned i = 0; i < w.frames; ++i)
     {
@@ -104,7 +107,7 @@ bool SaveFrames(const wchar_t* summary, const Window& w)
                 std::fprintf(out, ",%.3f", v * 1e6 / frequency);
         else
             std::fputs(",,,,,,,,,", out);
-        std::fputc('\n', out);
+        std::fprintf(out, ",%u,%u,%u,%u\n", r.resourceRefs, r.uniqueResources, r.textureRefs, r.textureQueries);
     }
     const bool ok = !std::ferror(out);
     return std::fclose(out) == 0 && ok;

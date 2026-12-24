@@ -19,6 +19,10 @@ int main()
     {
         Begin(nullptr, true, true, 1920, 1080, 32, 4, 1);
         current.gameFrame = i;
+        current.resourceRefs = 10;
+        current.uniqueResources = 3;
+        current.textureRefs = 8;
+        current.textureQueries = 2;
         current.camera[0] = 123.5f;
         SAP_EVENT(Trial);
         SAP_COUNT(Ranges);
@@ -71,7 +75,10 @@ int main()
         unsigned lines = 0;
         while (fgets(first, sizeof first, file))
         {
-            if (lines == 1 && !strstr(first, ",123.500,")) return 5;
+            unsigned columns = 1;
+            for (const char* c = first; *c; ++c) columns += *c == ',';
+            if (columns != 33) return 7;
+            if (lines == 1 && (!strstr(first, ",123.500,") || !strstr(first, ",10,3,8,2"))) return 5;
             if (lines == 257 && !strstr(first, ",0x01000000,")) return 6;
             ++lines;
         }

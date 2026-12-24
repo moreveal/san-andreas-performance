@@ -38,40 +38,11 @@ enum WriteKind : unsigned
     FirstGpuWrite = 32
 };
 
-struct ResourceWatch
+struct ResourceWatch : render_cache::ResourceSet
 {
-    static constexpr unsigned slots = 8192;
-    std::array<const void*, slots> watched{};
     std::uint64_t changes = 0;
     bool armed = false;
-
-    std::uint64_t Version() const noexcept
-    {
-        return changes + 1;
-    }
-
-    bool Find(const void* resource, bool insert) noexcept
-    {
-        if (!resource)
-            return false;
-        auto hash = reinterpret_cast<std::uintptr_t>(resource) >> 3;
-        hash ^= hash >> 16;
-        hash *= 0x7FEB352Du;
-        hash ^= hash >> 15;
-        for (unsigned offset = 0; offset < slots; ++offset)
-        {
-            auto& slot = watched[(hash + offset) & (slots - 1)];
-            if (slot == resource)
-                return true;
-            if (!slot)
-            {
-                if (insert)
-                    slot = resource;
-                return insert;
-            }
-        }
-        return false;
-    }
+    std::uint64_t Version() const noexcept { return changes + 1; }
 };
 
 // Render passes register resources independently. Open writes also include
@@ -533,6 +504,19 @@ bool HooksIntact(world_packets::device_route::Regions& memory) noexcept
     return true;
 }
 
+std::uint64_t PublishWatch(Pass pass, const render_cache::ResourceSet& prepared) noexcept
+{
+    AcquireSRWLockExclusive(&tracker.lock);
+    auto& watch = tracker.passes[static_cast<unsigned>(pass)];
+    static_cast<render_cache::ResourceSet&>(watch) = prepared;
+    watch.armed = prepared.size != 0;
+    ++watch.changes;
+    // A write after publication must invalidate this exact snapshot.
+    const auto version = watch.Version();
+    ReleaseSRWLockExclusive(&tracker.lock);
+    return version;
+}
+
 bool Watch(Pass pass, const void* const* resources, std::size_t count) noexcept
 {
     if (count > ResourceWatch::slots / 2)
@@ -540,7 +524,7 @@ bool Watch(Pass pass, const void* const* resources, std::size_t count) noexcept
 
     AcquireSRWLockExclusive(&tracker.lock);
     auto& watch = tracker.passes[static_cast<unsigned>(pass)];
-    watch.watched = {};
+    watch.Clear();
     watch.armed = count != 0;
     for (std::size_t i = 0; i < count; ++i)
         watch.Find(resources[i], true);

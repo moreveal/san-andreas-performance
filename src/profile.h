@@ -17,6 +17,7 @@ struct Frame
     long long ticks{};
     unsigned width{}, height{}, nearby{}, distant{}, paths{};
     unsigned disabled{}, gameFrame{}, sortObjects{}, attachmentQueries{}, textDraws{}, textReuses{};
+    unsigned resourceRefs{}, uniqueResources{}, textureRefs{}, textureQueries{};
     float camera[3]{}, heading{};
     bool on{}, detailed{}, recording{};
 };

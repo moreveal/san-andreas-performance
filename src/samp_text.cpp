@@ -1,4 +1,5 @@
 #include "features.h"
+#include "render_cache.h"
 #include "profile.h"
 #include "samp_text.h"
 
@@ -168,6 +169,7 @@ using Texture = std::unique_ptr<IDirect3DTexture9, TextureRelease>;
 struct Entry
 {
     Font* font = nullptr;
+    std::size_t hash{};
     std::string text;
     RECT keyRect{};
     RECT delta{};
@@ -187,6 +189,7 @@ struct Entry
 struct Cache
 {
     std::array<Entry, kCacheEntries> entries;
+    render_cache::TextBuckets<kCacheEntries> buckets;
     std::array<Font*, 64> fonts{};
     std::size_t bytes = 0;
     unsigned eviction = 0;
@@ -412,9 +415,16 @@ int CachedDraw(DrawTextMethod<Char> native, Font* font, Sprite* sprite, const Ch
     CacheAccess lock;
     if (deferredClear.exchange(false, std::memory_order_relaxed))
         cache->ClearFont(nullptr);
-    auto& hit = cache->entries[hash % cache->entries.size()];
-    if (hit.font == font && hit.flags == flags && hit.length == length && hit.wide == wide &&
-        std::memcmp(&hit.keyRect, &key, sizeof(RECT)) == 0 && std::string_view(hit.text) == bytes)
+    bool found{};
+    const auto index = cache->buckets.Lookup(hash,
+        [&](unsigned i) { return cache->entries[i].font != nullptr; },
+        [&](unsigned i) {
+            const auto& e = cache->entries[i];
+            return e.hash == hash && e.font == font && e.flags == flags && e.length == length && e.wide == wide &&
+                std::memcmp(&e.keyRect, &key, sizeof(RECT)) == 0 && std::string_view(e.text) == bytes;
+        }, found);
+    auto& hit = cache->entries[index];
+    if (found)
     {
         SAP_COUNT(TextHits);
         SAP_TRACE_ADD(textReuses, 1);
@@ -445,6 +455,7 @@ int CachedDraw(DrawTextMethod<Char> native, Font* font, Sprite* sprite, const Ch
     try
     {
         entry.text.assign(bytes.data(), bytes.size());
+        entry.hash = hash;
         entry.font = font;
         entry.keyRect = key;
         entry.delta = {rect->left - before.left, rect->top - before.top, rect->right - before.right,
