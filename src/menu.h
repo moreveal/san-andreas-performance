@@ -15,7 +15,7 @@ inline std::atomic<int> logging{};
 inline char filename[80]{};
 #endif
 #ifdef SAP_MENU_TEST
-inline float testX{}, testY{};
+inline float testX{}, testY{}, testLeft{}, testTop{}, testScale{};
 inline bool testDown{};
 inline unsigned long long testClock{};
 inline float testRate{};

@@ -11,7 +11,7 @@ Open **Ctrl+F12**, click **Start recording**, close the menu and play. Click a r
 The DEV build saves two CSV files per process under **Documents / GTA San Andreas User Files / SAP**. If the directory is unavailable it uses the Windows temporary directory. Capture starts off. There is no network upload, video, audio, screen capture, chat, player name or server address in these files.
 
 - `SAP-YYYYMMDD-HHMMSS-PID.csv` contains window summaries, disabled feature names, hook status and timing samples. A blank 1% low means fewer than 100 intervals in that window.
-- `SAP-YYYYMMDD-HHMMSS-PID-frames.csv` preserves frame order, game frame number, resolution, camera position and heading, near and LOD list sizes, observed SA-MP object sort items, attachment queries, font calls and cache hits. These are counts at instrumented sites. They cannot establish how many players were visible. CPU timers are sampled on roughly one frame in eight. Empty timing fields mean the frame was unsampled.
+- `SAP-YYYYMMDD-HHMMSS-PID-frames.csv` preserves frame order, game frame number, resolution, camera position and heading, near and LOD list sizes, observed SA-MP object sort items, attachment queries, font calls and cache hits. These are counts at instrumented sites. They cannot establish how many players were visible. Service, stencil, text, show, drain, shadow processing and worker wait timers cover every recorded interval. Worker wait is included in shadow processing. Zero can mean the hook did not run. Visible, LOD, alpha and grass timings remain blank outside the roughly one in eight sampled frames.
 - Compare `resource_refs` and `unique_resources` to see how much duplicate geometry and material tracking was removed during successful layer selections. Compare `texture_refs` and `texture_queries` for repeated texture descriptors. These counts apply to eligible world layers only. They can stay at zero with a moving camera or an incompatible pipeline.
 - Match rows by segment and disabled mask. Each resumed interval starts a new segment. For a route, compute percentiles from frame_ms and divide 1000 by the mean of the slowest 1% of intervals, rounding the count up. Check dropped frames and compare segments with similar camera paths and scene counts.
 
@@ -26,7 +26,7 @@ Each status_* field captures the component state when the row was queued. The 32
 - blocked means an upstream component was unavailable.
 - disabled, external and unavailable indicate a disabled setting, external implementation or runtime fallback.
 
-Live FPS in the menu uses 125 ms windows and includes overlay cost. It is separate from the CSV. Public builds omit the recorder and CSV code entirely.
+Live FPS in the menu uses a rolling 100 ms window and includes overlay cost. It is separate from the CSV. Public builds omit the recorder and CSV code entirely.
 
 ## Evaluating an optimization
 
@@ -88,7 +88,7 @@ status_replay to see whether the fallback actually ran in this session.
   Bit 10 is the raster entry check. asset_page is the original page protection
   at the first failing resource hook, in hex.
 
-Menu frames pause tuning and CSV capture. They display the last selected
+Expand Diagnostics to switch individual features. Menu frames pause tuning and CSV capture. They display the last selected
 renderer for the current density tier. The counters from trials through
 early_total are totals across all recorded frames, independent of timer
 sampling. Trials and skip_* through accepted_runs refer to visible and LOD

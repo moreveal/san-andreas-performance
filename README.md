@@ -18,7 +18,7 @@ To uninstall, close the game and remove the ASI. You can also remove its optiona
 
 ## Check the difference on your PC
 
-The menu shows game FPS, frame time and a short history. One switch controls all optimizations.
+The menu updates FPS and mean frame time after each game frame over a rolling 100 ms window. The graph refreshes up to 40 times per second. One switch controls all optimizations.
 
 1. Choose a representative scene and hold the camera still.
 2. When prompted, toggle optimizations once. Keep the menu open while SAP measures the second sample.
@@ -50,6 +50,18 @@ Matched results for the current release candidate are pending. Each row will com
 | DXVK | Pending | Pending | Pending | Pending |
 
 Dense multiplayer crowds, live CEF responsiveness, input latency and visual compatibility with ENB and ReShade still need release testing.
+
+### Live DEV observations before RC1
+
+One 2560×1440 session covered 5,218 intervals. Camera paths and scene density differed, so these segments cannot establish a speedup. The 1% low uses the mean duration of the slowest 1% of intervals.
+
+| SAP | Frames | FPS | 1% low | p95 / p99 (ms) | Max (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| On | 2,648 | 167.7 | 39.0 | 7.99 / 9.06 | 221.89 |
+| Off | 877 | 106.2 | 57.3 | 10.85 / 11.40 | 36.05 |
+| On | 1,693 | 156.6 | 63.6 | 7.53 / 8.08 | 51.79 |
+
+The text cache reused 4,248 of 6,061 observed calls with SAP on. A 44-frame stock shadow probe had a 5.59 ms median between single-pass blocks at 4.22 and 3.92 ms. RC1 starts shadow comparisons on the incumbent and cuts costly stock trials short. The worst stall fell outside sampled hook timings. Its cause and the effect of RC1 need in-game verification.
 
 ### CPU microbenchmarks
 

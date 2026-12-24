@@ -164,98 +164,66 @@ int main()
         sap_menu::testDown = down;
         sap_menu::Draw(device);
     };
-#ifndef SAP_PROFILE
-    mouse(506,178,true);
-    mouse(506,178,false);
+    mouse(0,0,false);
+    const auto panelMouse = [&](float x, float y, bool down) {
+        mouse(sap_menu::testLeft+x*sap_menu::testScale,sap_menu::testTop+y*sap_menu::testScale,down);
+    };
+    const auto click = [&](float x, float y) {
+        panelMouse(x,y,true);
+        panelMouse(x,y,false);
+    };
+    click(321,20);
     if (!sap_menu::testRussian) return 26;
-    mouse(547,178,true);
-    mouse(547,178,false);
+    click(359,20);
     if (sap_menu::testRussian) return 27;
-#else
-    // Header language controls must not initiate dragging.
-    mouse(487,116,true);
-    mouse(487,116,false);
-    if (!sap_menu::testRussian) return 26;
-    mouse(528,116,true);
-    mouse(528,116,false);
-    if (sap_menu::testRussian) return 27;
-#endif
     sap_menu::testClock = 1;
     sap_menu::GameFrameShown();
-    for (int i=0; i<64; ++i)
+    for (int i=0; i<900; ++i)
     {
-        const unsigned n = 20 + (i*17 % 5) - (i==32 || i==44 ? 6 : 0);
-        const auto start = sap_menu::testClock;
-        for (unsigned j=1; j<=n; ++j)
-        {
-            sap_menu::testClock = start + 125*j/n;
-            sap_menu::GameFrameShown();
-        }
-        if (sap_menu::testRate != 8.f*n) return 14;
+        sap_menu::testClock += i%160<120 ? 5 : 10;
+        sap_menu::GameFrameShown();
+        if (i%160==119 && sap_menu::testRate!=200) return 14;
+        if (i%160==120 && sap_menu::testRate>=200) return 16;
+        if (i%160==159 && sap_menu::testRate!=100) return 17;
     }
-#ifndef SAP_PROFILE
-    if (GetEnvironmentVariableW(L"SAP_TEST_RU", nullptr, 0))
-    {
-        mouse(506,178,true);
-        mouse(506,178,false);
-    }
-    mouse(300,178,true);
-    mouse(250,128,true);
-    mouse(250,128,false);
-    mouse(200,362,true);
-    if (!sap_menu::toggleRequested) return 7;
-    sap_menu::toggleRequested = false;
-    mouse(200,362,true);
-    if (sap_menu::toggleRequested) return 8;
-    mouse(200,362,false);
-    mouse(545,128,true);
-#else
+#ifdef SAP_PROFILE
     if (sap_menu::recording.load()) return 40;
-    mouse(200, 425, true);
-    mouse(200, 425, false);
+    click(60,166);
     if (!sap_menu::recording.load()) return 41;
-    mouse(200, 425, true);
-    mouse(200, 425, false);
+    click(60,166);
     if (sap_menu::recording.load()) return 42;
+    click(370,166);
     features::Set(features::Visible);
-    mouse(380,238,true);
-    mouse(380,238,false);
+    click(120,270);
     if (features::Allowed(features::Visible)) return 43;
-    mouse(380,238,true);
-    mouse(380,238,false);
+    click(120,270);
     if (!features::Allowed(features::Visible)) return 44;
     for (bool ru : {true,false})
     {
-        const float button = ru ? 487.f : 528.f;
-        mouse(button,116,true);
-        mouse(button,116,false);
+        click(ru?321.f:359.f,20);
         if (sap_menu::testRussian != ru) return 28;
         for (unsigned i : {1u,2u,3u,0u})
         {
-            const float x = 367.f + 87.f*i;
-            mouse(x,160,true);
-            mouse(x,160,false);
+            click(66.f+100*i,210);
             if (sap_menu::testPage != i) return 15;
             for (int row = 0; row < 8; ++row)
-                mouse(380, 205.f+row*33.f, false);
+                panelMouse(120,244.f+row*27.f,false);
         }
     }
-    if (GetEnvironmentVariableW(L"SAP_TEST_RU", nullptr, 0))
-    {
-        mouse(487,116,true);
-        mouse(487,116,false);
-    }
-    mouse(300,110,true);
-    mouse(250,60,true);
-    mouse(250,60,false);
-    mouse(90,118,true);
+#endif
+    if (GetEnvironmentVariableW(L"SAP_TEST_RU", nullptr, 0)) click(321,20);
+    const auto left = sap_menu::testLeft;
+    panelMouse(100,20,true);
+    panelMouse(70,20,true);
+    panelMouse(100,20,false);
+    if (sap_menu::testLeft>=left) return 18;
+    panelMouse(110,126,true);
     if (!sap_menu::toggleRequested) return 7;
     sap_menu::toggleRequested = false;
-    mouse(90,118,true);
+    panelMouse(110,126,true);
     if (sap_menu::toggleRequested) return 8;
-    mouse(90,118,false);
-    mouse(618,66,true);
-#endif
+    panelMouse(110,126,false);
+    panelMouse(409,20,true);
     if (sap_menu::open) return 9;
     if (GetEnvironmentVariableW(L"SAP_TEST_PREVIEW", nullptr, 0))
     {
