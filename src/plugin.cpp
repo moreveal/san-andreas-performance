@@ -633,6 +633,17 @@ void __cdecl ServiceFrame() noexcept
 #ifdef SAP_BENCHMARK
     static const bool bootFrame = [] { sap_benchmark::BootMarker("service_frame"); ObserveFrameCosts(); return true; }();
     (void)bootFrame;
+    // Use the ordinary menu transition before measurement. Keep the same
+    // ASI and hook installation for both sides of a master-switch screen.
+    static const bool startDisabled = sap_benchmark::ReplayConfigured() &&
+        settings::Read(pluginModule, L"Benchmark", L"StartDisabled") == 1;
+    static bool requested = false;
+    if (startDisabled && !requested && performance::IsEnabled())
+    {
+        sap_menu::toggleRequested = true;
+        requested = true;
+        sap_benchmark::BootMarker("requested_master_off");
+    }
     if (preRenderObserved)
     {
         static const bool observed = [] { sap_benchmark::BootMarker("static_prerender_used"); return true; }();

@@ -47,6 +47,10 @@ void PollShortcut() noexcept
     else if (sap_menu::ready && down && !wasDown && GetAsyncKeyState(VK_CONTROL) < 0)
         sap_menu::open = !sap_menu::open;
     wasDown = down;
+}
+
+void ApplyModeRequest() noexcept
+{
     if (sap_menu::toggleRequested && presentation::PrepareModeChange())
     {
         sap_menu::toggleRequested = false;
@@ -54,7 +58,6 @@ void PollShortcut() noexcept
         InterlockedExchange(&enabled, active ? 1 : 0);
         SetAudioPerformanceMode(active);
     }
-    sap_menu::PollInput();
 }
 } // namespace
 
@@ -88,7 +91,15 @@ void BeginFrame() noexcept
 #ifdef SAP_BENCHMARK
     if (!sap_benchmark::Probe())
 #endif
+    {
         PollShortcut();
+        ApplyModeRequest();
+        sap_menu::PollInput();
+    }
+#ifdef SAP_BENCHMARK
+    else if (sap_benchmark::ReplayConfigured())
+        ApplyModeRequest();
+#endif
     CheckCacheHeadroom();
 
     using Clock = std::chrono::steady_clock;

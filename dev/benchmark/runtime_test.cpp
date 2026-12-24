@@ -19,6 +19,10 @@ int wmain(int argc, wchar_t** argv)
         !SetEnvironmentVariableW(L"SAP_BENCHMARK_WARMUP", L"1") ||
         !SetEnvironmentVariableW(L"SAP_BENCHMARK_DETAILED", L"1"))
         return 3;
+    // A configured replay can request the initial mode before the private
+    // window is ready. It still cannot run input or capture at this point.
+    if (sap_benchmark::ReplayConfigured() != replay || sap_benchmark::Probe())
+        return 10;
     LARGE_INTEGER hz{};
     if (!QueryPerformanceFrequency(&hz) || hz.QuadPart <= 0)
         return 4;

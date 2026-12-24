@@ -6,6 +6,7 @@ namespace sap_benchmark
 {
 // All calls belong to the game/render thread. A private build behaves like
 // SAP_PROFILE unless the benchmark environment is explicitly configured.
+bool ReplayConfigured() noexcept;
 bool Active() noexcept;
 bool Probe() noexcept;
 bool Detailed() noexcept;

@@ -368,6 +368,7 @@ BOOL CALLBACK CheckWindow(HWND window, LPARAM parameter) noexcept
 }
 }
 
+bool ReplayConfigured() noexcept { return ReplayMode(Config().mode); }
 bool Active() noexcept { return Config().mode != Mode::None; }
 bool ValidationOnly() noexcept { return Config().validationOnly; }
 bool Probe() noexcept
