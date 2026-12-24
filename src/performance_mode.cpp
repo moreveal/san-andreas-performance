@@ -52,7 +52,8 @@ void ApplyModeRequest() noexcept
     {
         sap_menu::toggleRequested = false;
         const bool active = !IsEnabled();
-        InterlockedExchange(&enabled, active ? 1 : 0);
+        InterlockedExchange(&selected, active ? 1 : 0);
+        InterlockedExchange(&enabled, selected);
         SetAudioPerformanceMode(active);
     }
 }
@@ -70,6 +71,7 @@ bool HasCacheHeadroom() noexcept
 
 void BeginFrame() noexcept
 {
+    if (enabled != selected) InterlockedExchange(&enabled, selected);
     static HWND lastWindow = nullptr;
     const auto window = GetForegroundWindow();
     if (window != lastWindow)

@@ -95,7 +95,7 @@ status_replay to see whether the fallback actually ran in this session.
   Bit 10 is the raster entry check. asset_page is the original page protection
   at the first failing resource hook, in hex.
 
-Expand Diagnostics to switch individual features. Menu frames pause tuning and CSV capture. They display the last selected
+Expand Diagnostics to switch individual features. Menu frames pause tuning and CSV capture. A separate menu-only A/B temporarily selects the original hot paths for seven frames per comparison. They display the last selected
 renderer for the current density tier. The counters from trials through
 early_total are totals across all recorded frames, independent of timer
 sampling. Trials and skip_* through accepted_runs refer to visible and LOD

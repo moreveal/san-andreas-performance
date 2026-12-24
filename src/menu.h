@@ -5,6 +5,7 @@ struct IDirect3DDevice9;
 namespace sap_menu
 {
 inline GainMeter gain;
+inline GainMeter::MenuProbe probe;
 inline GainMeter::Scene currentScene;
 inline bool toggleRequested{}, ready{}, open{}, packets{};
 inline unsigned region{};

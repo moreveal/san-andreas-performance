@@ -78,6 +78,24 @@ void TestGainMeter()
     Check(!meter.Read(now,scene).valid, "Invalidate after density change");
     Check(meter.History(now+31000).valid && !meter.History(now+91000).valid,
           "Last matched result expires independently of live comparisons");
+    Meter::MenuProbe probe;
+    for (double fast : {4., 8., 10.})
+    {
+        probe = {};
+        probe.Advance(0,now,scene);
+        for (unsigned i=0; i<14; ++i)
+        {
+            Check(probe.Native()==(i>=7), "Only seven native frames per menu pair");
+            probe.Advance(i>=7?8:fast,++now,scene);
+        }
+        Check(probe.result.valid && std::abs(probe.result.percent-(8/fast-1)*100)<.01, "Quick A/B with no stencil path");
+        for (unsigned i=0; i<7; ++i) probe.Advance(8,++now,scene);
+        Check(probe.result.percent==0, "Live update after five frames");
+        probe.Advance(8,now+3000,scene);
+        Check(!probe.result.shadows && probe.step==0 && !probe.Native(), "Refresh starting on the fast path");
+        probe.Advance(200,now+3200,scene);
+        Check(!probe.Native() && !probe.result.valid, "Abort on a stall");
+    }
     Meter noisy;
     for (unsigned i=0; i<11; ++i) noisy.Sample(Meter::Off, i%2 ? 10 : 30, ++now, scene);
     Check(!noisy.last[Meter::Off].ms, "Discard noisy windows");

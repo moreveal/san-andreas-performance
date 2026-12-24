@@ -6,8 +6,7 @@
 
 namespace sap_menu
 {
-// Passive only. Separate a real master-off reference from the renderer's
-// automatic two-pass comparison. Never switch user settings to feed the HUD.
+// Background observations are separate from the short menu-only comparison.
 struct GainMeter
 {
     enum Mode { Off, StockShadow, SinglePass, Other };
@@ -24,6 +23,62 @@ struct GainMeter
         }
     };
     struct Result { double percent{}; bool valid{}, shadows{}; };
+    struct MenuProbe
+    {
+        static constexpr unsigned warmup = 2, samples = 5, block = warmup + samples;
+        Scene anchor{};
+        std::array<double, samples> times{};
+        unsigned step{};
+        bool running{};
+        double stock{}, fast{};
+        std::uint64_t refresh{};
+        Result result{};
+
+        bool Native() const noexcept { return running && step >= block && step < 2*block; }
+
+        // Called before a frame. ms belongs to the path selected on the previous call.
+        void Advance(double ms, std::uint64_t now, const Scene& scene) noexcept
+        {
+            if (!running)
+            {
+                running = true;
+                anchor = scene;
+                return;
+            }
+            if (!anchor.Matches(scene) || !(ms > 0 && ms < 100))
+            {
+                *this = {};
+                return;
+            }
+            if (step >= block*2 && now >= refresh)
+            {
+                step = 0;
+                anchor = scene;
+                return;
+            }
+            const unsigned pos = step < 3*block ? step%block : warmup + (step-3*block)%samples;
+            ++step;
+            if (pos < warmup) return;
+            times[pos-warmup] = ms;
+            if (pos+1 != block) return;
+            auto sorted = times;
+            std::sort(sorted.begin(), sorted.end());
+            const double mid = sorted[samples/2];
+            if (sorted[3]-sorted[1] > mid*.35)
+            {
+                if (step <= 2*block) *this = {};
+                return;
+            }
+            if (step == block) { fast = mid; return; }
+            if (step == 2*block)
+            {
+                stock = mid;
+                refresh = now+2500;
+            }
+            else fast = mid;
+            result = {(stock/fast-1)*100, true, false};
+        }
+    };
     Result recent{};
     std::uint64_t measuredAt{};
     struct Reading { Scene scene{}; double ms{}; std::uint64_t time{}; };

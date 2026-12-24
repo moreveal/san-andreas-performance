@@ -658,6 +658,9 @@ void __cdecl ServiceFrame() noexcept
     }
     samp::InstallTextCache();
     InstallSampObjectOrder();
+    // Only switch hot paths after cache maintenance. Restore before the next
+    // service boundary. Audio, input, presentation and user mode stay unchanged.
+    if (sap_menu::open && sap_menu::probe.Native()) InterlockedExchange(&enabled, 0);
 }
 
 __declspec(naked) void SpriteInitHook()
@@ -1224,7 +1227,7 @@ void __cdecl EmitRainAtStockRate() noexcept
     constexpr auto native = 0x72A9A0;
     static weather::EmissionClock emission;
     static bool ownsTiming = true;
-    if (!performance::IsEnabled() || !ownsTiming || !features::Allowed(features::Rain))
+    if (!performance::Selected() || !ownsTiming || !features::Allowed(features::Rain))
         emission.Reset();
     else
     {

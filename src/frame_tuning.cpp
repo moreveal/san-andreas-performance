@@ -52,11 +52,14 @@ void BeginFrame() noexcept
     using Meter = sap_menu::GainMeter;
     static bool measuring{}, wasEnabled{};
     const bool enabled = performance::IsEnabled();
-    const bool measure = !sap_menu::open && performance::InForeground() && performance::HasCacheHeadroom() &&
+    const bool available = performance::InForeground() && performance::HasCacheHeadroom() &&
                          device && scale && QueryPerformanceCounter(&now);
+    const bool measure = !sap_menu::open && available;
     const bool running = measure && enabled;
+    if (!available || !enabled || !sap_menu::open) sap_menu::probe = {};
     if (device != previousDevice || mode != previousMode)
     {
+        sap_menu::probe = {};
         selection = Selector{};
         sampling = measuring = false;
         sap_menu::gain = {};
@@ -69,6 +72,7 @@ void BeginFrame() noexcept
     const auto currentMask = features::disabledMask.load(std::memory_order_relaxed);
     if (mask != currentMask)
     {
+        sap_menu::probe = {};
         mask = currentMask;
         sap_menu::gain = {};
         measuring = false;
@@ -82,6 +86,12 @@ void BeginFrame() noexcept
         const auto* camera = reinterpret_cast<const float*>(0xB76870);
         sap_menu::currentScene = {valid ? nearby : 0, valid ? distant : 0, camera[0], camera[1], camera[2],
                                   *reinterpret_cast<const float*>(0xB7684C)};
+        if (available && enabled && sap_menu::open)
+        {
+            if (valid) sap_menu::probe.Advance((now.QuadPart-previous.QuadPart)*scale, GetTickCount64(),
+                                               sap_menu::currentScene);
+            else sap_menu::probe = {};
+        }
         if (measure && measuring && enabled == wasEnabled)
         {
             const double ms = (now.QuadPart-previous.QuadPart)*scale;

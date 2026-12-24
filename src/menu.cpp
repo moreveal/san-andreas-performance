@@ -281,7 +281,7 @@ void Panel()
     d->AddLine(pt(404,15),pt(414,25),close?fg:muted,1.5f*s);
     d->AddLine(pt(414,25),pt(404,15),close?fg:muted,1.5f*s);
     if(close && click) { open=false; SyncCursor(); }
-    const bool active=performance::IsEnabled();
+    const bool active=performance::Selected();
     char str[256]{};
     box(16,39,416,40,edge);
     if(fps>0) sprintf_s(str,"%.0f",fps); else sprintf_s(str,"--");
@@ -310,7 +310,7 @@ void Panel()
     d->AddCircleFilled(pt(active?407.f:389.f,128),7*s,card);
     if(click && hover) toggleRequested=true;
     const auto tick=GetTickCount64();
-    const auto live=gain.Read(tick,currentScene);
+    const auto live=probe.result.valid?probe.result:gain.Read(tick,currentScene);
     const auto result=live.valid?live:gain.History(tick);
     const char* scope=result.shadows?tr("Тени","Shadows"):"SAP";
     if(live.valid) sprintf_s(str,"%s  %+.1f%%",scope,result.percent);
@@ -319,7 +319,8 @@ void Panel()
         const auto age=static_cast<unsigned>((tick-gain.measuredAt)/1000);
         sprintf_s(str,tr("%s  %+.1f%%   %u с назад","%s  %+.1f%%   %us ago"),scope,result.percent,age);
     }
-    else strcpy_s(str,tr("Фоновый замер","Sampling"));
+    else if (!active) strcpy_s(str,tr("Выключено","Off"));
+    else sprintf_s(str,"A/B  %u / %u",probe.step,2*GainMeter::MenuProbe::block);
     const auto tone=!live.valid?muted:result.percent>=0?mint:amber;
 #ifndef SAP_PROFILE
     text(16,149,tr("Изменение FPS","FPS change"),regular,muted);

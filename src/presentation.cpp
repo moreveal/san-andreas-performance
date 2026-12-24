@@ -151,7 +151,7 @@ HRESULT WINAPI Present(IDirect3DDevice9* device, const RECT* source, const RECT*
         queue.lossReported = true;
         return queue.result.load(std::memory_order_acquire);
     }
-    if (!queue.showing || !performance::IsEnabled() || !features::Allowed(features::Present) || source || destination || window || dirty || queue.waiting ||
+    if (!queue.showing || !performance::Selected() || !features::Allowed(features::Present) || source || destination || window || dirty || queue.waiting ||
         !Foreground() || queue.warmup)
     {
         const auto result = queue.native(device, source, destination, window, dirty);

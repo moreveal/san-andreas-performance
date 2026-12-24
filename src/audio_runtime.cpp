@@ -9,7 +9,7 @@ bool ConsumeEmbeddedAudioCommand();
 
 bool CheatCommandConsume()
 {
-    return ConsumeEmbeddedAudioCommand() && performance::IsEnabled();
+    return ConsumeEmbeddedAudioCommand() && performance::Selected();
 }
 
 namespace
@@ -45,7 +45,7 @@ DWORD WINAPI StartAudioWorker(void* module)
         AcquireSRWLockExclusive(&audioModeLock);
         embeddedReady = true;
         features::Set(features::Audio);
-        if (!performance::IsEnabled())
+        if (!performance::Selected())
             ApplyMode(false);
         ReleaseSRWLockExclusive(&audioModeLock);
     }

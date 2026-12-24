@@ -22,11 +22,11 @@ To uninstall, close the game and remove the ASI. You can also remove its optiona
 
 The menu updates FPS and mean frame time after each game frame over a rolling 100 ms window. The graph refreshes up to 40 times per second. One switch controls all optimizations.
 
-Play normally with the menu closed. SAP compares short, stable blocks of game frames with similar camera positions, headings and scene counts. It never switches off the plugin to take a measurement.
+Open the menu to see an automatic FPS estimate. SAP measures seven optimized and seven native-path frames, discards the first two of each block and compares medians. A stable scene can show its first result in 14 frames. Live values then update in five-frame blocks, with a new reference after 2.5 seconds. Scene changes and noisy samples can delay the estimate.
 
-- **Shadows** estimates the FPS change from the renderer's automatic single-pass versus stock shadow trials.
-- **SAP** compares the whole plugin's enabled and disabled modes when both were observed in a similar scene. Without an off sample there is no whole-plugin estimate.
-- **Sampling** means no reliable pair is available. A grey percentage with an age is a past comparison, retained for up to 90 seconds. Live pairs expire after 10 seconds.
+Both sides include the menu. The comparison covers switchable hot paths. Audio, input, weather timing, presentation and installed hooks stay in place. The master switch always reflects your choice. No extra native trials run with the menu closed.
+
+A background comparison may appear while the menu gathers its first pair. **Shadows** covers just automatic shadow trials. A grey value with an age refers to a previous scene. Negative values mean slower frames with the optimizations.
 
 Drag the header to move the menu. SAP follows the Windows display language when available and falls back to English. Choose **RU** or **EN** to save an override. Set `Language=auto` under `[Menu]` to follow Windows again.
 
