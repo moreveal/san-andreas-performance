@@ -18,6 +18,16 @@ int main()
     for (int i = 0; i <= 256; ++i)
     {
         Begin(nullptr, true, true, 1920, 1080, 32, 4, 1);
+        if (!current.detailed)
+        {
+            {
+                SAP_TIME(WorkerWait);
+                SAP_TIME(Visible);
+                const auto tick = Now();
+                while (Now() == tick) YieldProcessor();
+            }
+            if (!current.value[WorkerWait] || current.value[Visible]) return 8;
+        }
         current.gameFrame = i;
         current.resourceRefs = 10;
         current.uniqueResources = 3;
@@ -77,7 +87,7 @@ int main()
         {
             unsigned columns = 1;
             for (const char* c = first; *c; ++c) columns += *c == ',';
-            if (columns != 33) return 7;
+            if (columns != 35) return 7;
             if (lines == 1 && (!strstr(first, ",123.500,") || !strstr(first, ",10,3,8,2"))) return 5;
             if (lines == 257 && !strstr(first, ",0x01000000,")) return 6;
             ++lines;

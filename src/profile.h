@@ -7,7 +7,8 @@
 namespace sap_profile
 {
 enum Metric { Service, Visible, Lod, Alpha, Grass, Stencil, Text, Show, Wait, Prepare, Validate, State, Select,
-              Ranges, Capture, Replay, Early, Played, TextCalls, TextHits, ShowCalls, WaitCalls, Count };
+              Ranges, Capture, Replay, Early, Played, TextCalls, TextHits, ShowCalls, WaitCalls,
+              SummaryCount, ShadowProcess = SummaryCount, WorkerWait, Count };
 enum Event { Trial, SizeSkip, DeviceSkip, LoopSkip, ContractSkip, PipelineSkip, SceneSkip, ObjectSkip,
              MaterialSkip, Eligible, ShortRun, Accepted, BeginJob, StateSkip, Stock, CaptureJob, Matched, Normal, Fast, NoRecorder, ResetPending, CallbacksBusy, RouteLost, Events };
 struct Frame
@@ -37,7 +38,13 @@ struct Timer
 {
     Metric metric;
     long long start;
-    explicit Timer(Metric m) noexcept : metric(m), start(Active() ? Now() : 0) {}
+    explicit Timer(Metric m) noexcept : metric(m), start(0)
+    {
+        if (owner.load(std::memory_order_relaxed) != GetCurrentThreadId()) return;
+        const bool continuous = m == Service || m == Show || m == Wait || m == Stencil ||
+                                m == ShadowProcess || m == WorkerWait || m == Text;
+        if (current.detailed || (continuous && current.recording)) start = Now();
+    }
     ~Timer() { if (start) current.value[metric] += Now() - start; }
 };
 void Begin(HMODULE module, bool focused, bool on, unsigned width, unsigned height, int nearCount, int farCount,

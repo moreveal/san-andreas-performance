@@ -23,7 +23,7 @@ struct Sample
     unsigned resourceRefs, uniqueResources, textureRefs, textureQueries;
     float x, y, z, heading;
     bool detailed;
-    long long service, visible, lod, alpha, grass, stencil, textTime, show, wait;
+    long long service, visible, lod, alpha, grass, stencil, textTime, show, wait, process, workerWait;
 };
 std::atomic<bool> busy{};
 struct Window
@@ -41,7 +41,7 @@ struct Window
             f.attachmentQueries, f.textDraws, f.textReuses,
             f.resourceRefs, f.uniqueResources, f.textureRefs, f.textureQueries, f.camera[0], f.camera[1], f.camera[2], f.heading,
             f.detailed, f.value[Service], f.value[Visible], f.value[Lod], f.value[Alpha], f.value[Grass],
-            f.value[Stencil], f.value[Text], f.value[Show], f.value[Wait]};
+            f.value[Stencil], f.value[Text], f.value[Show], f.value[Wait], f.value[ShadowProcess], f.value[WorkerWait]};
         times[frames++] = f.ticks;
         totals.disabled = f.disabled;
         run = segment;
@@ -61,7 +61,7 @@ struct Window
         if (f.detailed)
         {
             ++samples;
-            for (unsigned i = 0; i < Count; ++i)
+            for (unsigned i = 0; i < SummaryCount; ++i)
                 totals.value[i] += f.value[i];
         }
     }
@@ -93,7 +93,7 @@ bool SaveFrames(const wchar_t* summary, const Window& w)
         std::fputs("segment,window_end_s,game_frame,frame_ms,on,disabled_mask,width,height,nearby,lods,"
                    "camera_x,camera_y,camera_z,heading,paths,sort_items,attachment_queries,text_calls,text_hits,"
                    "sampled,service_us,visible_us,lod_us,alpha_us,grass_us,stencil_us,text_us,show_us,drain_us,"
-                   "resource_refs,unique_resources,texture_refs,texture_queries\n", out);
+                   "resource_refs,unique_resources,texture_refs,texture_queries,shadow_process_us,worker_wait_us\n", out);
     const auto& t = w.totals;
     for (unsigned i = 0; i < w.frames; ++i)
     {
@@ -102,12 +102,15 @@ bool SaveFrames(const wchar_t* summary, const Window& w)
                      w.run, w.end, r.frame, r.ticks * 1000.0 / frequency, int(t.on), t.disabled, t.width,
                      t.height, r.nearby, r.lods, r.x, r.y, r.z, r.heading, r.paths, r.objects, r.attachments,
                      r.text, r.hits, int(r.detailed));
+        const auto us = [](long long v) { return v * 1e6 / frequency; };
+        std::fprintf(out, ",%.3f", us(r.service));
         if (r.detailed)
-            for (auto v : {r.service, r.visible, r.lod, r.alpha, r.grass, r.stencil, r.textTime, r.show, r.wait})
-                std::fprintf(out, ",%.3f", v * 1e6 / frequency);
+            std::fprintf(out, ",%.3f,%.3f,%.3f,%.3f", us(r.visible), us(r.lod), us(r.alpha), us(r.grass));
         else
-            std::fputs(",,,,,,,,,", out);
-        std::fprintf(out, ",%u,%u,%u,%u\n", r.resourceRefs, r.uniqueResources, r.textureRefs, r.textureQueries);
+            std::fputs(",,,,", out);
+        std::fprintf(out, ",%.3f,%.3f,%.3f,%.3f,%u,%u,%u,%u,%.3f,%.3f\n",
+                     us(r.stencil), us(r.textTime), us(r.show), us(r.wait), r.resourceRefs,
+                     r.uniqueResources, r.textureRefs, r.textureQueries, us(r.process), us(r.workerWait));
     }
     const bool ok = !std::ferror(out);
     return std::fclose(out) == 0 && ok;
@@ -141,7 +144,7 @@ DWORD WINAPI Save(void* arg)
                      w.end, int(t.on), t.width, t.height, w.frames, seconds, w.frames/seconds,
                      percentile(50), percentile(95), percentile(99), percentile(100), w.slow, w.stalls,
                      double(t.nearby)/w.frames, double(t.distant)/w.frames, w.samples, w.dropped);
-        for (unsigned i = 0; i < Count; ++i)
+        for (unsigned i = 0; i < SummaryCount; ++i)
             if (w.samples)
                 std::fprintf(out, ",%.4f", double(t.value[i])/w.samples * (i < Ranges ? 1e6/frequency : 1.0));
             else

@@ -507,6 +507,7 @@ bool __cdecl ObjectHook(ShadowObject* object, void* camera) noexcept
 
 bool __cdecl ProcessHook(void* camera) noexcept
 {
+    SAP_TIME(ShadowProcess);
     const auto original = reinterpret_cast<Process>(imageBase + kProcessRva);
     ValidateShadowEdges();
     if (!performance::IsEnabled() || !performance::InForeground() || !features::Allowed(features::Workers) || !edgeCompatible || frame)
@@ -561,8 +562,11 @@ bool __cdecl ProcessHook(void* camera) noexcept
         if (!job.claimed.exchange(true, std::memory_order_acq_rel))
             Run(job);
     }
-    for (unsigned i = 1; i < batch.count; ++i)
-        WaitForThreadpoolWorkCallbacks(batch.jobs[i].work, TRUE);
+    {
+        SAP_TIME(WorkerWait);
+        for (unsigned i = 1; i < batch.count; ++i)
+            WaitForThreadpoolWorkCallbacks(batch.jobs[i].work, TRUE);
+    }
 
     for (unsigned i = 0; i < batch.count; ++i)
     {
