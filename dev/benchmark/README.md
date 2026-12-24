@@ -54,7 +54,7 @@ Keep all recordings, fixtures, raw reports, local paths and game identifiers
 outside version control. The agent should use the current environment and
 never embed machine paths in source. Use the same backend, resolution, clip,
 window mode and warmup in each pair. The `--full` switch selects a complete
-dependency fixture, not a long recording. See the [anonymized measurements](renderer-rc.md).
+dependency fixture, not a long recording. See the [published measurements](../../README.md#performance).
 
 ```powershell
 $game = $env:SAP_GAME_ROOT
@@ -452,6 +452,16 @@ reordering, skipping native callbacks or submitting cached geometry.
 
 ## Matched Native D3D9 and DXVK runs
 
-Use the [four-configuration protocol and limitations](native-d3d9.md).
-Version 1 and 2 replay traces remain readable for diagnosis. New comparisons require
-version 3 replay traces. Use the same private build throughout the matrix.
+Use one private build and one short clip for all four configurations. Older v1 and v2 traces remain readable for diagnosis. Use v3 traces for the matrix.
+
+| Backend | A · instrumentation only | B · SAP enabled |
+| --- | --- | --- |
+| `--backend native` | Default INI plus `InstrumentationOnly=1` under `[Benchmark]` | Default INI |
+| `--backend recorded` | Same A configuration with the recorded DXVK wrapper | Same B configuration with the recorded DXVK wrapper |
+
+1. Reuse a verified fixture. Keep window mode, warmup, assets, camera route and graphics settings fixed. A retains offline input and measurement hooks. The menu switch and `StartDisabled` leave optimization hooks installed and cannot substitute for A.
+2. Alternate A/B and B/A for at least three pairs per backend. Check the actual backbuffer, viewport and camera raster. Use A8R8G8B8 without MSAA, one windowed discard buffer and immediate presentation.
+3. Pass all run directories to `compare-matrix`. Check the archived settings, workload, camera and dependency evidence. A consumed fixture cannot be requalified. If collecting images, include all four groups.
+4. Report successful game submissions per second. For 1% low FPS, take the reciprocal of the mean duration in seconds of the slowest 1% of frames, rounding the sample count up. Keep rejected runs out of aggregates and record why they failed.
+
+Publish only matched results in the [main README](../../README.md#performance). Leave missing comparisons pending. Keep raw reports and module inventories local.

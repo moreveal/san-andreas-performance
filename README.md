@@ -1,67 +1,74 @@
 # San Andreas Performance
 
-Performance fixes for GTA San Andreas 1.0 US and SA-MP. Speeds up collision checks, shadows, world rendering and SA-MP text.
+An ASI plugin for **GTA San Andreas 1.0 US** in single-player and SA-MP. SAP reduces CPU work in collision checks, pedestrian searches, shadow rendering and text layout while keeping the game's original graphics settings.
 
-SAP targets the largest measured reductions in frame time while preserving the original image, input response and D3D9 mod chain. We keep the ASI independent of custom graphics bridges and per-launcher workarounds. See the [architecture and acceptance rules](ARCHITECTURE.md).
+[Download the ASI](https://github.com/moreveal/san-andreas-performance/releases/latest/download/SanAndreasPerformance.asi) · [Releases](https://github.com/moreveal/san-andreas-performance/releases) · [Performance](#performance) · [Build from source](#build-from-source)
 
-## Installation
+## Install
 
-Requires an ASI loader. Native D3D9 is the default target. DXVK is optional. Keep the existing graphics chain and install only the ASI. See the [device checks and measurement limits](dev/benchmark/native-d3d9.md).
+1. Install an ASI loader if you don't already have one.
+2. Place **one copy** of `SanAndreasPerformance.asi` next to `gta_sa.exe` or in your loader's `scripts` folder.
+3. Start the game. SAP is enabled by default. Press **Ctrl+F12** to open the menu.
 
-1. Download [SanAndreasPerformance.asi](https://github.com/moreveal/san-andreas-performance/releases/latest/download/SanAndreasPerformance.asi).
-2. Copy it to your GTA San Andreas folder or your ASI loader's `scripts` folder.
+**Native Direct3D 9 works out of the box.** DXVK is optional. If you already use DXVK, ENB or ReShade, leave your existing `d3d9.dll` in place. Compatibility with individual graphics mods still needs testing.
 
-SAP starts enabled. Press **Ctrl+F12** to open or close the menu. Drag the header to move it. The public menu shows FPS, frame time, recent history and one optimizations switch. The four diagnostic tabs are exclusive to DEV builds.
+To uninstall, close the game and remove the ASI. You can also remove its optional `SanAndreasPerformance.ini` file.
 
-For a local estimate, hold the camera still until the switch prompt appears, then change mode once and wait for a percentage. A negative value means lower FPS with SAP enabled. Both windows include the cost of the open menu. Moving the camera, changing the visible population significantly or closing the menu discards the comparison. A fluctuating scene can leave the estimate pending.
+## Check the difference on your PC
 
-The menu follows the Windows display language on first use (Russian or English, with English as fallback). Click **RU** or **EN** in the header to save your choice in the INI beside the ASI. Set `Language=auto` under `[Menu]` to follow Windows again. FPS counts successful game frame submissions, not monitor refreshes. The graph samples about eight times per second.
+The menu shows game FPS, frame time and a short history. One switch controls all optimizations.
 
-If GTA keeps running after it loses focus, the plugin caps it at about 60 FPS in the background.
+1. Choose a representative scene and hold the camera still.
+2. When prompted, toggle optimizations once. Keep the menu open while SAP measures the second sample.
+3. Read the percentage. A negative result means the game ran slower with SAP enabled. Leave the switch in your preferred position.
 
-**DXVK recommended.** If you already use a local `d3d9.dll` (for example ENB or ReShade), keep your existing setup. Copying DXVK over it can break your graphics mods. For a clean installation, copy `x32/d3d9.dll` from the [DXVK release](https://github.com/doitsujin/dxvk/releases) next to `gta_sa.exe`. DXVK enables additional optimizations for grass and world rendering. The ASI also works with Windows D3D9.
+Both samples include the menu's rendering cost. Moving the camera, closing the menu or a large change in visible objects resets the comparison. If the scene keeps changing, SAP may leave the estimate pending.
 
-## What runs inside the game
+Drag the header to move the menu. SAP follows the Windows display language when available and falls back to English. Choose **RU** or **EN** to save an override. Set `Language=auto` under `[Menu]` to follow Windows again.
 
-The ASI keeps the existing D3D9 device and RenderWare callbacks. It accelerates collision and ray tests, shadow submission and repeated text layout. A frame-time selector tests rendering alternatives separately by scene density. On ambiguous paired measurements it keeps the current decision and retries later. Baked world layers wait for a stationary view before querying targets and scanning object lists. Changes to known entry points disable dependent reuse where the original call chain cannot be preserved.
+## Design principles
 
-### Private experiments
+- **Preserve the scene.** Reduce repeated work while keeping draw distance, visual effects, simulation timing and input response intact. SAP counts successful game frame submissions and does not generate frames.
+- **Adapt to the workload.** For selected rendering paths, SAP compares frame times at different scene densities. If measurements disagree, it keeps the current choice and retries later.
+- **Keep mods in the loop.** SAP uses the existing D3D9 device and preserves the order of wrappers and callbacks. When a required code or resource check fails, the affected path falls back to the game.
+- **Keep the installation small.** The public ASI excludes the profiler, offline benchmark and experimental packet renderer. When the game continues running in the background, SAP limits it to about 60 FPS.
 
-The public build excludes the command recorder and packet renderer. The [DEV preset](dev/presets/SanAndreasPerformance.ini) is for diagnostic builds only. RenderWare CPU routines and indexed shadow volumes are still under evaluation.
+## Performance
 
-### Packet compatibility in DEV
+### Release measurements
 
-Normal replay keeps game and plugin callbacks live. It compares commands, rechecks resource revisions and submits eligible adjacent draws in order using the native texture stage. Projection and fog stay under the current device state. Early replay requires unchanged callbacks. If a runtime patch changes one of them, hover over Early replay to see the first changed address. Normal replay remains independently eligible.
+Matched results for the current release candidate are pending. Each row will compare the same gameplay route with and without SAP optimizations.
 
-The packet renderer remains experimental and off by default. A 6,000-frame DXVK comparison measured **254.35 FPS** with recording off and **236.27 FPS** with forced packet processing. All 8,353 matches played, but the forced workload lost 7.11% FPS. A forced stress run encountered a read fault during offline event delivery. See the [packet investigation](dev/benchmark/renderer-rc.md#packet-timeouts-and-coverage) for reproduction limits, measured replay counts and timing. Keep the default for normal play.
+| Renderer | Baseline FPS | SAP FPS | Change | SAP 1% low |
+| --- | ---: | ---: | ---: | ---: |
+| Native D3D9 | Pending | Pending | Pending | Pending |
+| DXVK | Pending | Pending | Pending | Pending |
 
-## Short replay results
+Dense multiplayer crowds, live CEF responsiveness, input latency and visual compatibility with ENB and ReShade still need release testing.
 
-### Whole-plugin effect
+### Earlier development measurements
 
-With one private ASI and the master switch OFF/ON, median run FPS on a short
-DXVK replay went from **175.25 to 230.32 (+31.42%)**. Three runs per mode,
-1,020 measured frames each. The ON runs ranged from 201.92 to 276.38 FPS.
-One pair had worse p99. Object counts differed and functional checkpoints
-diverged from the recording. This is a local estimate for the whole switch.
-See the [six runs and world draw analysis](dev/benchmark/world-rendering.md).
+In one short DXVK replay, median FPS rose from **175.25 to 230.32 (+31.42%)** when the SAP switch was enabled. The same diagnostic ASI stayed loaded in both modes.
 
-### Earlier tuning changes
-
-The earlier A/B/B/A screen used DXVK at 2560x1440 with public settings in private benchmark binaries. Each replay measured 5,820 submissions after 180 warmup frames. Mean run FPS moved from **230.81 to 235.89 (+2.20%)**. Run-to-run spread was larger than the difference. One pair had worse p99. The 5% target without a tail regression remains open.
-
-| Run | FPS | p95 ms | p99 ms |
+| SAP switch | Median FPS | Run range | Median p99 frame time |
 | --- | ---: | ---: | ---: |
-| A1 baseline | 238.80 | 5.19 | 6.18 |
-| B1 adaptive changes | 242.35 | 5.04 | 6.05 |
-| B2 adaptive changes | 229.43 | 5.44 | 6.55 |
-| A2 baseline | 222.82 | 5.43 | 6.38 |
+| Off | 175.25 | 171.19–190.50 | 7.52 ms |
+| On | 230.32 | 201.92–276.38 | 7.03 ms |
 
-World and fading intervals together accounted for 1.47 ms of a 3.89 ms diagnostic frame. See [timings, discarded variants and limits](dev/benchmark/frame-cost.md), [earlier renderer experiments](dev/benchmark/renderer-rc.md) and [replay instructions](dev/benchmark/README.md).
+The test used a Core i7-14700KF and RTX 5070 at 2560×1440. Each mode ran three times with 180 warmup frames and 1,020 measured frames per run. Visible object counts varied, simulation checkpoints differed from the recording and one pair had worse p99 with SAP enabled. This test cannot predict live server FPS or establish which renderer is faster.
 
-## Build
+<details>
+<summary>Why packet replay stays out of the public build</summary>
 
-The public build defaults to SAP_PROFILE=OFF. For a private diagnostic build use a separate build directory and pass -DSAP_PROFILE=ON. See [PROFILING.md](PROFILING.md).
+With SAP enabled throughout, turning on the experimental recorder reduced aggregate FPS over three pairs per backend. Native D3D9 went from 289.94 to 278.79 (−3.85%) and DXVK from 283.14 to 275.96 (−2.54%). Recording also competed with queued presentation on native D3D9.
+
+The diagnostic build now releases idle observers. Only one subsequent native pair met workload checks, and it had no packet playback. No repeatable gain has been demonstrated. A separate retained-mesh experiment was removed after mean FPS fell from 234.59 to 206.54.
+
+</details>
+
+## Build from source
+
+Use Windows, CMake 3.21 or newer and Visual Studio with the MSVC x86 C++ toolchain.
 
 ```powershell
 git submodule update --init --recursive
@@ -70,4 +77,6 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-The output is `build/Release/SanAndreasPerformance.asi`. [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.txt)
+The public plugin is written to `build/Release/SanAndreasPerformance.asi`. Use a separate build directory for [profiling](dev/PROFILING.md) or [offline replay benchmarks](dev/benchmark/README.md).
+
+[MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.txt)

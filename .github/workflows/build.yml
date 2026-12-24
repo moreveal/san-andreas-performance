@@ -55,5 +55,5 @@ jobs:
         run: |
           gh release create "$RELEASE_TAG" --verify-tag \
             --title "San Andreas Performance ${RELEASE_TAG#v}" \
-            --notes "Copy SanAndreasPerformance.asi into your GTA San Andreas folder with an ASI loader installed. DXVK is recommended for the best results." \
+            --notes "Copy SanAndreasPerformance.asi into your GTA San Andreas folder with an ASI loader installed. Native D3D9 is supported. DXVK is optional. Press Ctrl+F12 to open the menu." \
             SanAndreasPerformance.asi THIRD_PARTY_NOTICES.txt
