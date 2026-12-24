@@ -44,8 +44,6 @@ The public ASI excludes the profiler and experimental packet renderer. SAP leave
 
 ### 1.3
 
-Some heavily modified clients reported crashes during process shutdown. The cause remains unconfirmed. If this happens, compare with the ASI removed while keeping other mods unchanged. The menu switch leaves the plugin loaded.
-
 One live SA-MP DEV session at 2560×1440 produced the following consecutive segments. The switch disables optimizations while keeping the plugin and recorder loaded. The 1% low uses the mean duration of the slowest 1% of intervals, rounded up to whole frames.
 
 | SAP | Frames | FPS | 1% low | p95 / p99 (ms) | Max (ms) | >16.67 / >33.33 / >50 ms |
