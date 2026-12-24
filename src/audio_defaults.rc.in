@@ -4,3 +4,30 @@
 IDR_DEFAULT_INI RCDATA "@audio_runtime_SOURCE_DIR@/Config/AudioRuntime.ini"
 LICENSE RCDATA "@CMAKE_CURRENT_SOURCE_DIR@/LICENSE"
 THIRD_PARTY_NOTICES RCDATA "@CMAKE_CURRENT_SOURCE_DIR@/THIRD_PARTY_NOTICES.txt"
+
+1 VERSIONINFO
+FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_DLL
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+#ifdef SAP_PROFILE
+            VALUE "FileDescription", "San Andreas Performance DEV (profiling)"
+#else
+            VALUE "FileDescription", "San Andreas Performance"
+#endif
+            VALUE "FileVersion", "@PROJECT_VERSION@"
+            VALUE "ProductName", "San Andreas Performance"
+            VALUE "ProductVersion", "@PROJECT_VERSION@"
+            VALUE "OriginalFilename", "SanAndreasPerformance.asi"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

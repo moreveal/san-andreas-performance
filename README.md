@@ -12,6 +12,8 @@ An ASI plugin for **GTA San Andreas 1.0 US** in single-player and SA-MP. SAP red
 2. Place **one copy** of `SanAndreasPerformance.asi` next to `gta_sa.exe` or in your loader's `scripts` folder.
 3. Start the game. SAP is enabled by default. Press **Ctrl+F12** to open the menu.
 
+**FPS unlocker:** SAP does not unlock FPS. If you want uncapped FPS, install a separate unlocker compatible with your setup or keep your existing one. SAP leaves the foreground cap, VSync and simulation step alone.
+
 **Native Direct3D 9 works out of the box.** DXVK is optional. If you already use DXVK, ENB or ReShade, leave your existing `d3d9.dll` in place. Compatibility with individual graphics mods still needs testing.
 
 To uninstall, close the game and remove the ASI. You can also remove its optional `SanAndreasPerformance.ini` file.
@@ -40,32 +42,19 @@ The public ASI excludes the profiler and experimental packet renderer. SAP leave
 
 ## Performance
 
-### Release measurements
+### 1.3 release candidate
 
-Matched results for the current release candidate are pending. Each row will compare the same gameplay route with and without SAP optimizations.
+One live SA-MP DEV session at 2560×1440 produced the following consecutive segments. The switch disables optimizations while keeping the plugin and recorder loaded. The 1% low uses the mean duration of the slowest 1% of intervals, rounded up to whole frames.
 
-| Renderer | Baseline FPS | SAP FPS | Change | SAP 1% low |
-| --- | ---: | ---: | ---: | ---: |
-| Native D3D9 | Pending | Pending | Pending | Pending |
-| DXVK | Pending | Pending | Pending | Pending |
+| SAP | Frames | FPS | 1% low | p95 / p99 (ms) | Max (ms) | >16.67 / >33.33 / >50 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| On | 3,529 | 160.3 | 83.2 | 7.78 / 9.00 | 41.25 | 3 / 1 / 0 |
+| Off | 1,764 | 113.4 | 70.4 | 10.78 / 11.71 | 45.68 | 1 / 1 / 0 |
+| On | 687 | 145.4 | 111.0 | 7.61 / 8.15 | 10.01 | 0 / 0 / 0 |
 
-Dense multiplayer crowds, live CEF responsiveness, input latency and visual compatibility with ENB and ReShade still need release testing.
+Camera routes and durations differed. Matching 162 one-to-one pairs by camera position (within 5 game units), heading (0.175 rad), near/LOD counts (60/15) and attachment queries (4) gave 140.1 FPS enabled and 108.9 disabled. Mean shadow processing fell from 0.63 to 0.27 ms. This short subset cannot establish tail latency or a general speedup.
 
-### Live DEV observations before RC1
-
-One 2560×1440 session covered 5,218 intervals. Camera paths and scene density differed, so these segments cannot establish a speedup. The 1% low uses the mean duration of the slowest 1% of intervals.
-
-| SAP | Frames | FPS | 1% low | p95 / p99 (ms) | Max (ms) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| On | 2,648 | 167.7 | 39.0 | 7.99 / 9.06 | 221.89 |
-| Off | 877 | 106.2 | 57.3 | 10.85 / 11.40 | 36.05 |
-| On | 1,693 | 156.6 | 63.6 | 7.53 / 8.08 | 51.79 |
-
-The text cache reused 4,248 of 6,061 observed calls with SAP on. A 44-frame stock shadow probe had a 5.59 ms median between single-pass blocks at 4.22 and 3.92 ms. RC1 starts shadow comparisons on the incumbent and cuts costly stock trials short. The worst stall fell outside sampled hook timings. Its cause and the effect of RC1 need in-game verification.
-
-### RC1 live follow-up
-
-All 10,083 intervals at 2560×1440 had SAP enabled. With at least 800 near-list entries, RC1 averaged 128.3 FPS (1% low 29.9, p95/p99 8.77/10.07 ms), previously 138.7 FPS (50.2, 8.39/9.34 ms). The SA-MP sort workload ranges were disjoint (101–222 vs 44–63 items), preventing a matched comparison. All seven stalls over 50 ms spent under 0.6 ms each in ShowRaster. Three shorter stalls spent 27–41 ms there. The longest stalls remain unexplained.
+An earlier off segment recorded a 4.96 s pause, including 4.95 s after ShowRaster returned. Both modes also showed occasional delays before ShowRaster. The trace cannot identify the responsible call. Backend-specific comparisons, low-end hardware, dense player crowds and compatibility with CEF, ENB and ReShade still need verification.
 
 ### CPU microbenchmarks
 
