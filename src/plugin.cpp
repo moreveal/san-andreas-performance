@@ -1490,6 +1490,32 @@ SAP_STAGE(Effects, 0x53E170)
 SAP_STAGE(Hud, 0x53E230)
 #undef SAP_STAGE
 
+// These are cdecl call sites with 32-bit arguments in the US executable.
+// Keep child time out of the parent bucket. Timing overhead makes this a
+// diagnostic-only workload. A modified caller or target stays untouched.
+template<unsigned Target, sap_cost::Phase Bucket, class... Args>
+void __cdecl TimeRender(Args... args)
+{
+    using namespace sap_cost;
+    const auto parent = sap_cost::clock.active;
+    auto phase = Bucket;
+    if (Bucket == Building || Bucket == BuildingDraw)
+    {
+        if (parent == AlphaOpaque || parent == AlphaAtomic || parent == AlphaClump ||
+            parent == Fading || parent == AlphaBuilding)
+            phase = Bucket == Building ? AlphaBuilding : AlphaDraw;
+        else if (parent != Near && parent != Distant && parent != Building && parent != World)
+        {
+            reinterpret_cast<void(__cdecl*)(Args...)>(Target)(args...);
+            return;
+        }
+    }
+    Mark(phase);
+    ++sap_cost::clock.calls[phase];
+    reinterpret_cast<void(__cdecl*)(Args...)>(Target)(args...);
+    Mark(parent);
+}
+
 void ObserveFrameCosts()
 {
     if (!sap_benchmark::Detailed()) return;
@@ -1503,6 +1529,24 @@ void ObserveFrameCosts()
         if (code && CallTarget(rva, imageBase) == native)
             RedirectCall(rva, entry);
     };
+    const auto detail = [](unsigned site, unsigned target, auto hook) {
+        const auto rva = site - 0x400000;
+        if (CallTarget(rva, imageBase) != target || ExecutableAllocation(target, 1) != imageBase) return;
+        WritableCode code(rva, 5);
+        if (code && CallTarget(rva, imageBase) == target)
+            RedirectCall(rva, reinterpret_cast<void(*)()>(hook));
+    };
+    if (settings::Read(pluginModule, L"Benchmark", L"RenderCalls") == 1)
+    {
+        using U = unsigned;
+        detail(0x553C52, 0x553260, &TimeRender<0x553260, sap_cost::Near, U>);
+        detail(0x553CB8, 0x553260, &TimeRender<0x553260, sap_cost::Distant, U>);
+        detail(0x732C48, 0x553260, &TimeRender<0x553260, sap_cost::AlphaOpaque, U>);
+        detail(0x732BD7, 0x732610, &TimeRender<0x732610, sap_cost::AlphaAtomic, U,U,U>);
+        detail(0x732BDE, 0x732680, &TimeRender<0x732680, sap_cost::AlphaClump, U,U,U>);
+        detail(0x5D66F1, 0x5DA6A0, &TimeRender<0x5DA6A0, sap_cost::Building, U,U,U,U>);
+        detail(0x5DA76C, 0x7FA320, &TimeRender<0x7FA320, sap_cost::BuildingDraw, U,U,U,U,U,U>);
+    }
     observe(0x53E981, destinationProcess, &EnterProcess);
     observe(0x53E98B, destinationAudio, &EnterAudio);
     observe(0x53E9F9, destinationList, &EnterList);

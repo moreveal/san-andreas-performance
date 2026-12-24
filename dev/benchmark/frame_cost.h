@@ -7,14 +7,19 @@
 namespace sap_cost
 {
 enum Phase { Service, Process, Audio, List, PreRender, Setup, Scene, Roads, AfterRoads, World, AfterWorld, Water, Fading, Shadows, AfterShadows,
-             Effects, Hud, Present, Between, ShadowCopy, ShadowPack, ShadowDraw, Count };
+             Effects, Hud, Present, Between, ShadowCopy, ShadowPack, ShadowDraw, Near, Distant, AlphaOpaque, AlphaAtomic, AlphaClump,
+             Building, BuildingDraw, AlphaBuilding, AlphaDraw, Count };
 inline constexpr const char* labels[] = {"service", "process", "audio_camera", "list", "prerender", "setup",
-    "scene_start", "roads", "after_roads", "world", "after_world", "water", "fading", "shadows", "after_shadows", "effects", "hud", "present", "between", "shadow_copy", "shadow_pack", "shadow_draw"};
+    "scene_start", "roads", "after_roads", "world", "after_world", "water", "fading", "shadows", "after_shadows", "effects", "hud", "present", "between", "shadow_copy", "shadow_pack", "shadow_draw",
+    "near", "distant", "alpha_opaque", "alpha_atomic", "alpha_clump", "building", "building_draw",
+    "alpha_building", "alpha_draw"};
+static_assert(std::size(labels) == Count);
 inline thread_local struct Clock
 {
     long long previous{};
     Phase active = Service;
     std::array<long long, Count> ticks{}, prior{}, total{};
+    std::array<unsigned long long, Count> calls{}, priorCalls{}, totalCalls{};
     unsigned accepted{};
 } clock;
 
@@ -35,6 +40,8 @@ inline void Mark(Phase phase) noexcept
 inline void Boundary(long long now) noexcept
 {
     Advance(Service, now);
+    clock.priorCalls = clock.calls;
+    clock.calls.fill(0);
     clock.prior = clock.ticks;
     clock.ticks.fill(0);
 }
@@ -45,6 +52,7 @@ inline void Accept(long long elapsed) noexcept
     for (auto v : clock.prior) sum += v;
     if (sum != elapsed) return;
     ++clock.accepted;
+    for (unsigned i = 0; i < Count; ++i) clock.totalCalls[i] += clock.priorCalls[i];
     for (unsigned i = 0; i < Count; ++i) clock.total[i] += clock.prior[i];
 }
 
@@ -54,8 +62,8 @@ inline void Report(long long frequency) noexcept
     char line[120];
     for (unsigned i = 0; i < Count; ++i)
     {
-        sprintf_s(line, "cost %s %.3f us frames=%u", labels[i],
-                  clock.total[i] * 1e6 / frequency / clock.accepted, clock.accepted);
+        sprintf_s(line, "cost %s %.3f us frames=%u calls=%llu", labels[i],
+                  clock.total[i] * 1e6 / frequency / clock.accepted, clock.accepted, clock.totalCalls[i]);
         sap_benchmark::BootMarker(line);
     }
 }
