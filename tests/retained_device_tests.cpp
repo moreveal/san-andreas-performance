@@ -136,6 +136,14 @@ int main()
     for (auto command : commands)
         original[command.index] = copied[command.index];
     REQUIRE(world_packets::device_route::OriginalDispatch(copied, commands, original));
+    auto** page = static_cast<void**>(VirtualAlloc(nullptr, sizeof(copied), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    REQUIRE(page);
+    for (auto command : commands)
+        page[command.index] = original[command.index];
+    DWORD protection{};
+    REQUIRE(VirtualProtect(page, sizeof(copied), PAGE_READONLY, &protection));
+    REQUIRE(!world_packets::device_route::OriginalDispatch(page, commands, original));
+    REQUIRE(VirtualFree(page, 0, MEM_RELEASE));
     copied[37] = reinterpret_cast<void*>(&Render);
     REQUIRE(!world_packets::device_route::OriginalDispatch(copied, commands, original));
     REQUIRE(copied[37] == reinterpret_cast<void*>(&Render));

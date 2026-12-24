@@ -199,3 +199,55 @@ The private and public Release suites passed 11/11 and 5/5 respectively.
 The device test includes rejection of a single foreign command in a copied
 table. In-game visual equivalence, sustained performance, and compatibility
 with additional graphics mods remain unverified.
+
+## Packet recorder default decision after dispatch recovery
+
+Keep PacketRenderer private and opt-in. The earlier DXVK screen in
+[renderer-rc](renderer-rc.md) found a cost even when replay was waiting.
+The new screen confirmed normal replay during measurement in all six
+accepted enabled runs. All six had lower throughput than their paired
+disabled runs.
+
+The same private ASI, game dependencies within each backend, recording,
+fixed urban camera, hidden window and 2560x1440 render contract were used.
+SAP stayed enabled throughout. Only PacketRenderer changed between 0 and 1.
+Each run had 180 warmup and 1,020 measured frames. These are approximate
+gameplay diagnostics. Functional checkpoint hashes differed, so this does
+not establish deterministic simulation or visual equivalence.
+
+The preliminary binary lost device observation twice on Native despite
+all 51 command predecessors matching. The revised check accepts ordinary
+and executable read/write mappings without changing their protections.
+Read-only pages and changed methods still fail. Preliminary runs were
+excluded. A separate Native pair with 619 vs 926 nearby objects was also
+excluded. Replay comparison now rejects spreads over 10% of the larger
+mean for either nearby or LOD counts, allowing one entity in sparse scenes.
+
+| Backend | Pair | Recorder | FPS | Mean ms | p50 ms | p95 ms | 1% low FPS |
+|---|---:|---|---:|---:|---:|---:|---:|
+| Native | 1 | off | 287.25 | 3.48 | 3.38 | 4.03 | 151.98 |
+| Native | 1 | on | 274.85 | 3.64 | 3.56 | 4.28 | 89.23 |
+| Native | 2 | on | 276.48 | 3.62 | 3.48 | 4.14 | 85.71 |
+| Native | 2 | off | 290.18 | 3.45 | 3.33 | 4.04 | 142.26 |
+| Native | 3 | off | 292.43 | 3.42 | 3.34 | 3.86 | 156.43 |
+| Native | 3 | on | 285.26 | 3.51 | 3.41 | 3.87 | 114.21 |
+| DXVK | 1 | off | 281.92 | 3.55 | 3.44 | 4.13 | 152.54 |
+| DXVK | 1 | on | 271.76 | 3.68 | 3.63 | 4.45 | 104.25 |
+| DXVK | 2 | on | 275.06 | 3.64 | 3.63 | 4.26 | 107.57 |
+| DXVK | 2 | off | 285.12 | 3.51 | 3.40 | 4.03 | 108.98 |
+| DXVK | 3 | off | 282.41 | 3.54 | 3.41 | 4.20 | 149.22 |
+| DXVK | 3 | on | 281.22 | 3.56 | 3.53 | 4.10 | 110.43 |
+
+Total frames divided by total seconds gave 289.94 to 278.79 FPS on
+Native (-3.85%) and 283.14 to 275.96 on DXVK (-2.54%). Median run
+1% lows fell from 151.98 to 89.23 and from 149.22 to 107.57 respectively.
+The selector requested the visible path for only 88–93 measured frames
+and LOD for 90. These counts include trials, not just successful draws.
+The recorder remains installed outside trials and reserves slots also
+needed by the Native Present queue. That queue ran only with recording
+disabled. These results include the cost of that trade-off. Early replay
+remained external. No new visual or live UI validation was performed.
+
+Before reconsidering a public default, test whether releasing observation
+after rejected trials and restoring presentation eligibility can recover
+the inactive cost. Verify a repeatable net gain in additional scenes.

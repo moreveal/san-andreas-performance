@@ -58,12 +58,12 @@ class RecycledAssetsTests(unittest.TestCase):
 
 class ReplayContractTests(unittest.TestCase):
     def test_matched_render_conditions_and_slowest_percent(self):
-        def write(path, width=2560, count=101, warmup=180, extra=0, version=3, view=0):
+        def write(path, width=2560, count=101, warmup=180, extra=0, version=3, view=0, nearby=930, lod=140):
             with path.open('wb') as stream:
                 stream.write(HEADER.pack(b'SAPBENCH', version, RECORD.size + (128 if version == 3 else 0), count, 5, 0, 0, 1000, warmup, count + extra))
                 frame = list(RECORD.unpack(bytes(RECORD.size)))
                 for i in range(count):
-                    frame[:9] = [30 if i == 0 else 10, width, 1440, 1, 0, 0, 0, 1 + (extra if not i else 0), 0]
+                    frame[:9] = [30 if i == 0 else 10, width, 1440, 1, nearby, lod, 0, 1 + (extra if not i else 0), 0]
                     stream.write(RECORD.pack(*frame))
                     if version == 3:
                         stream.write(bytes([view]) * 128)
@@ -73,6 +73,12 @@ class ReplayContractTests(unittest.TestCase):
             write(a)
             write(b)
             self.assertEqual(compare_observations([a], [b])['metrics']['low_1_fps']['baseline_median'], 50)
+            write(b, nearby=890, lod=132)
+            compare_observations([a], [b])
+            for change in (dict(nearby=619), dict(lod=68)):
+                write(b, **change)
+                with self.assertRaisesRegex(ValueError, 'visible workload'):
+                    compare_observations([a], [b])
             write(b, version=1)
             with self.assertRaisesRegex(ValueError, 'unverified'):
                 compare_observations([a], [b])

@@ -1371,7 +1371,13 @@ bool Available(IDirect3DDevice9* device, device_route::Regions& memory) noexcept
         if (!assets::DeviceHooksIntact(backend))
             SAP_PACKET_STAGE("packet_resource_hook_changed");
         if (!needsBinding)
-            SAP_PACKET_STAGE("packet_dispatch_not_original_or_writable");
+        {
+            MEMORY_BASIC_INFORMATION info{};
+            VirtualQuery(deviceTable, &info, sizeof(info));
+            char line[64]{};
+            sprintf_s(line, "packet_dispatch_rejected_protection_%lx", info.Protect);
+            sap_benchmark::BootMarker(line);
+        }
         unsigned restored = 0, changed = 0;
         for (const auto& hook : hooks)
         {

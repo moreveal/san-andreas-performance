@@ -86,7 +86,8 @@ template <class Hooks>
 bool OriginalDispatch(void** table, const Hooks& hooks, const std::array<void*, kDeviceMethods>& original) noexcept
 {
     MEMORY_BASIC_INFORMATION info{};
-    if (!table || VirtualQuery(table, &info, sizeof(info)) != sizeof(info) || info.Protect != PAGE_READWRITE ||
+    if (!table || VirtualQuery(table, &info, sizeof(info)) != sizeof(info) ||
+        (info.Protect != PAGE_READWRITE && info.Protect != PAGE_EXECUTE_READWRITE) ||
         !CheckedRegion(info, table, kDeviceMethods * sizeof(void*), false))
         return false;
     for (const auto& hook : hooks)

@@ -259,6 +259,14 @@ def compare_observations(baseline, candidate):
                  r["warmup_frames"], r["frame_count"], r["successful_show_raster_calls"], r["camera_sha256"]) for r in reports}
     if len(settings) != 1:
         raise ValueError("incompatible camera, mode, resolution, instrumentation, warmup, frame or submission count")
+    if reports[0]["kind"] == "replay_measurement":
+        # Identical camera matrices do not guarantee equivalent streaming.
+        # Check each list independently so LOD changes cannot hide behind
+        # a stable total. Allow one entity of rounding in sparse scenes.
+        for key in ("nearby_mean", "lod_mean"):
+            values = [report[key] for report in reports]
+            if max(values) - min(values) > max(1.0, 0.1 * max(values)):
+                raise ValueError(f"incompatible visible workload ({key})")
     metrics = {}
     for metric in ("fps", "low_1_fps", "mean_ms", "p50_ms", "p95_ms", "p99_ms"):
         a, b = ([r["statistics"][metric] for r in side] for side in pairs)
