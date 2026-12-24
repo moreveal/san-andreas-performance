@@ -9,6 +9,7 @@
 #endif
 #include "world_assets.h"
 #include "world_packets.h"
+#include "world_packets/static_runs.h"
 #include "world_packets/early_replay.h"
 #include "world_packets/device_route.h"
 #include "performance_mode.h"
@@ -1491,9 +1492,7 @@ struct PacketRanges
         auto* const* list = List(pass);
         const auto size = static_cast<unsigned>(total);
         const auto objectPackets = SupportsObjectPackets(memory);
-        unsigned begin = 0, draws = 0;
-        for (unsigned i = 0; i < size; ++i)
-        {
+        const auto inspect = [&](unsigned i) -> unsigned {
             Item item;
             const bool object = ReadObject(list[i], item, pass, objectPackets, true);
             if (!object ||
@@ -1501,23 +1500,17 @@ struct PacketRanges
             {
                 if (object) SAP_EVENT(MaterialSkip);
                 else SAP_EVENT(ObjectSkip);
-                Add(begin, i, draws);
-                begin = i + 1;
-                draws = 0;
-                continue;
+                return 0;
             }
             SAP_EVENT(Eligible);
-            draws += item.entry->meshCount;
-            const auto length = i + 1 - begin;
+            return item.entry->meshCount;
+        };
+        const auto split = [&](unsigned i, unsigned length) {
             const auto hash = (Address(list[i]) >> 4) * 2654435761u;
-            if (length >= 88 || (length >= 40 && (hash ^ (hash >> 11)) % 37 == 0))
-            {
-                Add(begin, i + 1, draws);
-                begin = i + 1;
-                draws = 0;
-            }
-        }
-        Add(begin, size, draws);
+            return length >= 88 || (length >= 40 && (hash ^ (hash >> 11)) % 37 == 0);
+        };
+        retained::FindRuns<16>(size, inspect, split,
+            [&](unsigned begin, unsigned end, unsigned draws) { Add(begin, end, draws); });
         earlyReplay = count && tryEarly && EarlyReplayCodeIntact();
         return count != 0;
     }
@@ -1602,7 +1595,7 @@ unsigned __cdecl RenderVisible(unsigned index, const void* loopFrame, const void
         if (!recording && !gate.Ready())
             return index;
         const bool packets = frame_tuning::Use(frame_tuning::Pass::World);
-        const bool early = recording && assets::FullObservation() && frame_tuning::Use(frame_tuning::Pass::WorldEarly);
+        const bool early = recording && !world_packets::StaticOnly() && assets::FullObservation() && frame_tuning::Use(frame_tuning::Pass::WorldEarly);
         if (!packets && !early)
             return index;
         Regions memory;
@@ -1692,7 +1685,7 @@ bool __cdecl RenderLods() noexcept
     if (!recording && !gate.Ready())
         return false;
     const bool packets = frame_tuning::Use(frame_tuning::Pass::Lod);
-    const bool early = recording && assets::FullObservation() && frame_tuning::Use(frame_tuning::Pass::LodEarly);
+    const bool early = recording && !world_packets::StaticOnly() && assets::FullObservation() && frame_tuning::Use(frame_tuning::Pass::LodEarly);
     if (!packets && !early)
         return false;
     if (recording && lodPackets.Prepare(Pass::Lod, count, early))
@@ -2036,7 +2029,7 @@ bool Install(HMODULE module) noexcept
     const bool installedVisible = visible && redirect(kVisibleHook, 7, &HookVisible);
     features::Set(features::Visible, installedVisible ? features::Installed : features::Missing);
     features::Set(features::Lod, lodHookInstalled ? features::Installed : features::Missing);
-    if (sap_menu::packets)
+    if (sap_menu::packets && !world_packets::StaticOnly())
     {
         alphaPacketsInstalled = alpha && redirect(kAlphaLoop, 7, &HookAlpha);
         features::Set(features::Alpha, alphaPacketsInstalled ? features::Installed : features::Missing);

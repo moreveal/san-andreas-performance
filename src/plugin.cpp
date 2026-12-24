@@ -1723,6 +1723,7 @@ void Install(HMODULE module) noexcept
         // This experiment changes the transform contract used by packed shadows.
         if (settings::Read(module, L"World", L"WorldBasisTrial") == 1 &&
             settings::Read(module, L"World", L"PacketRenderer") != 1 &&
+            settings::Read(module, L"World", L"Retained") != 1 &&
             MatchesFunction(0x3FA520, 0x140, 0x9ED82584F6D7D1AEull, none))
         {
             WritableCode code(0x3FA53D, 8);

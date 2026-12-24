@@ -154,6 +154,9 @@ static_assert(sizeof(unsigned) == 4 && sizeof(long long) == 8);
 struct Capture
 {
     std::vector<Record> frames;
+#if defined(SAP_BENCHMARK) && !defined(SAP_BENCHMARK_TEST)
+    sap_profile::RigidCounters rigid;
+#endif
     long long frequency{}, previous{}, elapsed{};
     unsigned warmup{}, shows{}, failed{}, rendered{};
     bool started{};
@@ -190,6 +193,13 @@ struct Capture
         done = true;
 #ifndef SAP_BENCHMARK_TEST
         if (Config().detailed) sap_cost::Report(frequency);
+        if (rigid.plays)
+        {
+            char line[192];
+            sprintf_s(line, "rigid plays=%u draws=%u batches=%u candidates=%u hardware=%u compact=%u saved_bytes=%llu",
+                      rigid.plays, rigid.draws, rigid.batches, rigid.candidates, rigid.hardware, rigid.compact, rigid.savedBytes);
+            BootMarker(line);
+        }
 #endif
 #ifndef SAP_BENCHMARK_TEST
         if (ReplayMode(Config().mode))
@@ -342,6 +352,7 @@ struct Capture
         try { frames.push_back(record); }
         catch (...) { Finish(Completion::LimitReached); return; }
 #ifndef SAP_BENCHMARK_TEST
+        rigid.Add(prior.rigid);
         if (config.detailed) sap_cost::Accept(ticks);
 #endif
         elapsed += ticks;

@@ -14,6 +14,7 @@
 #include "world_packets/buffer_capture.h"
 #include "world_packets/device_route.h"
 #include "world_packets/geometry_decode.h"
+#include "world_packets/instancing.h"
 
 #include <algorithm>
 #include <array>
@@ -111,6 +112,7 @@ constexpr unsigned kMaxSourceVertices = 100000;
 constexpr unsigned kMaxSourceIndices = 300000;
 
 #include "world_packets/draw_sources.inl"
+bool retainedMode = false;
 #include "world_packets/matrix_palette.inl"
 
 constexpr std::array observedRender{D3DRS_ALPHABLENDENABLE, D3DRS_ZENABLE,
@@ -359,7 +361,7 @@ bool BuildPacket(Job& job, world_buffer::StaticMeshes& geometry)
         }
     }
     job.geometry.meshes.clear();
-    return job.palette.Prepare(job.commands, job.initial.world, job.initial.material, meshes);
+    return job.palette.Prepare(job.commands, job.initial.world, job.initial.material, meshes, retainedMode && job.pass != Pass::Alpha);
 }
 
 class Cache
@@ -980,12 +982,21 @@ class Recorder
     {
         if (!resource)
             return true;
+        // A hint is valid only inside the live prefix. The pointer check
+        // rejects stale indices after Release, even on address reuse.
+        auto& hint = refHints_[(reinterpret_cast<std::uintptr_t>(resource) >> 4) % refHints_.size()];
+        if (hint < referenceCount_ && references_[hint] == resource) return true;
         const auto end = references_.begin() + referenceCount_;
-        if (std::find(references_.begin(), end, resource) != end)
+        const auto found = std::find(references_.begin(), end, resource);
+        if (found != end)
+        {
+            hint = static_cast<unsigned>(found - references_.begin());
             return true;
+        }
         if (referenceCount_ == references_.size())
             return false;
         resource->AddRef();
+        hint = referenceCount_;
         references_[referenceCount_++] = resource;
         return true;
     }
@@ -1000,6 +1011,7 @@ class Recorder
     Cache cache_;
     std::array<Command, kCommandCapacity> commands_;
     std::array<IUnknown*, 256> references_{};
+    std::array<unsigned,256> refHints_{};
     std::uint64_t replayVersion_ = 0;
     std::uint64_t epoch_ = 0;
     unsigned cursor_ = 0, referenceCount_ = 0;
@@ -1303,7 +1315,8 @@ bool Install(HMODULE module, assets::ResetObserver reset) noexcept
 {
     // Recording intercepts every draw, even when no packet can be replayed.
     // Keep that cost and the device method hooks out of the default installation.
-    if (settings::Read(module, L"World", L"PacketRenderer") != 1)
+    retainedMode = settings::Read(module, L"World", L"Retained") == 1;
+    if (!retainedMode && settings::Read(module, L"World", L"PacketRenderer") != 1)
     {
         for (auto id : {features::Packets, features::Replay, features::Early, features::Alpha})
             features::Set(id, features::Disabled);
@@ -1337,6 +1350,8 @@ bool Install(HMODULE module, assets::ResetObserver reset) noexcept
     FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(kBootstrap), 5);
     return true;
 }
+
+bool StaticOnly() noexcept { return retainedMode; }
 
 bool Recording() noexcept
 {
