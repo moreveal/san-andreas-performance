@@ -6,8 +6,8 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
-from orchestration import CHECKPOINT_HEADER, CHECKPOINT_RECORD, compare_replays, inspect_run, prepare_record, prepare_replay, write_json, inspect_checkpoints, launch_replay, full_coverage, module_signatures, game_dependency_sha256, matching_game_dependencies
-from sapbench import HEADER, RECORD, summarize
+from orchestration import CHECKPOINT_HEADER, CHECKPOINT_RECORD, compare_matrix, compare_replays, inspect_run, prepare_record, prepare_replay, write_json, inspect_checkpoints, launch_replay, full_coverage, module_signatures, game_dependency_sha256, matching_game_dependencies
+from sapbench import HEADER, RECORD, summarize, compare_observations
 from fixture import full_source_files
 from environment import sha256_file
 from session import inspect_session
@@ -57,6 +57,31 @@ class RecycledAssetsTests(unittest.TestCase):
 
 
 class ReplayContractTests(unittest.TestCase):
+    def test_matched_render_conditions_and_slowest_percent(self):
+        def write(path, width=2560, count=101, warmup=180, extra=0, version=3, view=0):
+            with path.open('wb') as stream:
+                stream.write(HEADER.pack(b'SAPBENCH', version, RECORD.size + (128 if version == 3 else 0), count, 5, 0, 0, 1000, warmup, count + extra))
+                frame = list(RECORD.unpack(bytes(RECORD.size)))
+                for i in range(count):
+                    frame[:9] = [30 if i == 0 else 10, width, 1440, 1, 0, 0, 0, 1 + (extra if not i else 0), 0]
+                    stream.write(RECORD.pack(*frame))
+                    if version == 3:
+                        stream.write(bytes([view]) * 128)
+
+        with tempfile.TemporaryDirectory() as root:
+            a, b = Path(root) / 'a', Path(root) / 'b'
+            write(a)
+            write(b)
+            self.assertEqual(compare_observations([a], [b])['metrics']['low_1_fps']['baseline_median'], 50)
+            write(b, version=1)
+            with self.assertRaisesRegex(ValueError, 'unverified'):
+                compare_observations([a], [b])
+            for change in (dict(width=1280), dict(count=100), dict(warmup=90), dict(extra=1), dict(view=1)):
+                with self.subTest(change=change):
+                    write(b, **change)
+                    with self.assertRaisesRegex(ValueError, 'incompatible'):
+                        compare_observations([a], [b])
+
     def test_replay_observation_mode(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'test.sapbench'
@@ -200,12 +225,57 @@ class ReplayContractTests(unittest.TestCase):
             runs.append({'qualified': True, 'plan': plan, 'trace': {'sap_enabled': True},
                          'verification': {'started_utc': '2026-01-01T00:00:00+00:00' if variant == 'A' else '2026-01-01T00:01:00+00:00',
                                           'finished_utc': '2026-01-01T00:01:00+00:00' if variant == 'A' else '2026-01-01T00:02:00+00:00'}})
-        with patch('orchestration.inspect_run', side_effect=runs), patch('orchestration.compare_checkpoints', return_value={'available': False}), patch('orchestration.compare_visual_files', return_value={'available': False}):
+        with patch('orchestration.inspect_run', side_effect=runs), patch('orchestration.compare_checkpoints', return_value={'available': True, 'match': True}), patch('orchestration.compare_visual_files', return_value={'available': False}):
             result = compare_replays(paths, summarize, lambda left, right: {'metrics': {'sample_sizes': [len(left), len(right)]}})
         self.assertTrue(result['comparison_qualified'])
         self.assertFalse(result['replay_validated'])
         self.assertEqual(result['sample_counts'], {'baseline': 1, 'candidate': 1})
         self.assertFalse(result['repeated_measurements'])
+
+    def test_matrix_requires_matched_work_and_distinct_intervals(self):
+        with tempfile.TemporaryDirectory() as root:
+            runs = []
+            for i, (backend, variant) in enumerate((('native', 'A'), ('native', 'B'),
+                                                     ('recorded', 'A'), ('recorded', 'B'))):
+                run = Path(root) / str(i)
+                runs.append(run)
+                (run / 'launcher').mkdir(parents=True)
+                (run / 'launcher/boot.log').write_text('instrumentation_only' if variant == 'A' else '')
+                files = [{'path': 'game', 'sha256': 'same'}]
+                marker = dict(coverage='selected_static_installation', dependency_files=files, exclusions=[],
+                              asi_sha256='build', ini_sha256=variant, entry_sha256='entry', player_modules={})
+                if backend == 'recorded':
+                    files.append(dict(path='d3d9.dll', sha256='dxvk'))
+                else:
+                    marker['backend_override'] = dict(mode='native', omitted_file='d3d9.dll',
+                                                      recorded_identity='DXVK', recorded_wrapper_sha256='dxvk')
+                write_json(run / 'replay-plan.json', dict(backend=backend, variant=variant, fixture_marker=marker,
+                           capture=dict(measured_clock_records=1, clock_records=1), record_plan_sha256='clip', visual_frame=1))
+                write_json(run / 'run-report.json', dict(qualified=True, failures=[]))
+                write_json(run / 'launcher/boot.json', {})
+                write_json(run / 'native-replay.json', {})
+                frame = list(RECORD.unpack(bytes(RECORD.size)))
+                frame[:9] = [10, 2560, 1440, int(variant == 'B'), 1, 0, 0, 1, 0]
+                (run / 'observation.sapbench').write_bytes(
+                    HEADER.pack(b'SAPBENCH', 3, RECORD.size + 128, 1, 5, 0, 0, 1000, 0, 1) + RECORD.pack(*frame) + bytes(128))
+                header = CHECKPOINT_HEADER.pack(b'SAPCHKP1', 1, CHECKPOINT_RECORD.size, 1, 0)
+                (run / 'functional.sapchkp').write_bytes(header + CHECKPOINT_RECORD.pack(1, 1, 1, 0, 1.0))
+                write_json(run / 'runtime-verification.json', dict(backend=backend, exit_code=0,
+                           started_utc=f'2026-01-01T00:0{i}:00+00:00', finished_utc=f'2026-01-01T00:0{i}:30+00:00',
+                           replay_plan_sha256=sha256_file(run / 'replay-plan.json'),
+                           observation_sha256=sha256_file(run / 'observation.sapbench'),
+                           launcher_report_sha256=sha256_file(run / 'launcher/boot.json'),
+                           native_status_sha256=sha256_file(run / 'native-replay.json')))
+            snapshots = [{'modules': [{'location': 'game', 'path': 'd3d9.dll'}]}]
+            with patch('orchestration.native_d3d9_loaded', return_value=True), patch(
+                    'orchestration.inspect_inventory', return_value={'complete': True}), patch(
+                    'orchestration.inventory_snapshots', return_value=snapshots):
+                self.assertEqual(set(compare_matrix(runs, summarize, compare_observations)), {'native', 'dxvk'})
+                with self.assertRaisesRegex(ValueError, 'overlapping'):
+                    compare_matrix(runs * 2, summarize, compare_observations)
+                (runs[1] / 'functional.sapchkp').write_bytes(header + CHECKPOINT_RECORD.pack(1, 1, 2, 0, 1.0))
+                with self.assertRaisesRegex(ValueError, 'workload'):
+                    compare_matrix(runs, summarize, compare_observations)
 
     def test_game_inventory_excludes_only_private_helpers(self):
         game = {'path': 'd3d9.dll', 'sha256': 'game'}

@@ -14,7 +14,7 @@ from environment import fingerprint, identify, sha256_file
 from visual import compare_images
 from fixture import stage_boot_fixture
 from session import inspect_session
-from orchestration import prepare_record, prepare_replay, compare_replays, run_replay, run_suite
+from orchestration import compare_matrix, prepare_record, prepare_replay, compare_replays, run_replay, run_suite
 from record_deployment import prepare_live_record, transact_live_record
 from clip import clip_record
 
@@ -144,12 +144,13 @@ def summarize(path):
         if len(raw_header) != HEADER.size:
             raise ValueError(f"{path}: truncated header")
         magic, version, record_size, count, mode, completion, detailed, frequency, warmup, shows = HEADER.unpack(raw_header)
-        if (magic != b"SAPBENCH" or version != 1 or record_size != RECORD.size
+        if (magic != b"SAPBENCH" or version not in (1, 2, 3) or record_size != RECORD.size + (128 if version == 3 else 0)
                 or count > 250000 or mode not in (1, 2, 3, 4, 5) or completion >= len(COMPLETION)
                 or detailed not in (0, 1) or frequency <= 0):
             raise ValueError(f"{path}: unsupported trace header")
-        if path.stat().st_size != HEADER.size + count * RECORD.size:
+        if path.stat().st_size != HEADER.size + count * record_size:
             raise ValueError(f"{path}: inconsistent file length")
+        camera = hashlib.sha256()
         timings = []
         metric_totals = [0] * len(METRICS)
         event_totals = [0] * len(EVENTS)
@@ -160,6 +161,14 @@ def summarize(path):
         for _ in range(count):
             raw = stream.read(RECORD.size)
             digest.update(raw)
+            if version == 3:
+                matrices = stream.read(128)
+                digest.update(matrices)
+                # Signed zero can differ after camera orthonormalization.
+                values32 = struct.unpack('<32f', matrices)
+                if not all(map(math.isfinite, values32)):
+                    raise ValueError(f"{path}: nonfinite camera transform")
+                camera.update(struct.pack('<32f', *(x or 0.0 for x in values32)))
             values = RECORD.unpack(raw)
             ticks, width, height, enabled, nearby, distant, paths, success, failure = values[:9]
             if ticks <= 0 or not width or not height or enabled not in (0, 1) or not success or failure:
@@ -189,6 +198,8 @@ def summarize(path):
         raise ValueError(f"{path}: inconsistent raster count")
     result = {
         "schema_version": 1,
+        "camera_sha256": camera.hexdigest() if version == 3 else None,
+        "render_contract_verified": version == 3 and mode in (4, 5) and completion == 0 and count > 0,
         "trace": str(path.resolve()),
         "sha256": digest.hexdigest(),
         "kind": "live_observation" if mode == 1 else "runtime_probe" if mode < 4 else "replay_measurement",
@@ -207,6 +218,7 @@ def summarize(path):
         result["statistics"] = None
         return result
     timings.sort()
+    slowest = timings[-math.ceil(count / 100):]
     seconds = sum(timings) / frequency
     ms = 1000 / frequency
     result.update({
@@ -218,6 +230,7 @@ def summarize(path):
         "statistics": {
             "seconds": seconds,
             "fps": count / seconds,
+            "low_1_fps": frequency * len(slowest) / sum(slowest),
             "mean_ms": seconds * 1000 / count,
             "p50_ms": quantile(timings, 50) * ms,
             "p95_ms": quantile(timings, 95) * ms,
@@ -240,11 +253,14 @@ def compare_observations(baseline, candidate):
     reports = pairs[0] + pairs[1]
     if any(report["completion"] != "complete" or report["statistics"] is None for report in reports):
         raise ValueError("all observations must be complete")
-    settings = {(r["kind"], r["window_mode"], tuple(r["resolution"]), r["detailed"]) for r in reports}
+    if any(r["kind"] == "replay_measurement" and not r["render_contract_verified"] for r in reports):
+        raise ValueError("unverified replay backbuffer or viewport")
+    settings = {(r["kind"], r["window_mode"], tuple(r["resolution"]), r["detailed"],
+                 r["warmup_frames"], r["frame_count"], r["successful_show_raster_calls"], r["camera_sha256"]) for r in reports}
     if len(settings) != 1:
-        raise ValueError("incompatible observation modes, resolution or timing instrumentation")
+        raise ValueError("incompatible camera, mode, resolution, instrumentation, warmup, frame or submission count")
     metrics = {}
-    for metric in ("fps", "mean_ms", "p50_ms", "p95_ms", "p99_ms"):
+    for metric in ("fps", "low_1_fps", "mean_ms", "p50_ms", "p95_ms", "p99_ms"):
         a, b = ([r["statistics"][metric] for r in side] for side in pairs)
         reference, changed = statistics.median(a), statistics.median(b)
         metrics[metric] = {
@@ -369,6 +385,9 @@ def main(argv=None):
     replay.add_argument("--warmup", type=int)
     replay.add_argument("--backend", choices=("recorded", "native"), default="recorded",
                         help="preserve recorded renderer chain or omit verified recorded DXVK only in the staged fixture")
+    matrix = commands.add_parser("compare-matrix", help="compare matched Native and DXVK OFF/ON reports")
+    matrix.add_argument("runs", type=Path, nargs="+", metavar="RUN")
+    matrix.add_argument("--output", type=Path)
     replay_compare = commands.add_parser("compare-replays", help="qualify two A/B or four A/B/B/A replay runs and compare their frame timings")
     replay_compare.add_argument("runs", type=Path, nargs="+", metavar="RUN")
     replay_compare.add_argument("--output", type=Path)
@@ -418,6 +437,8 @@ def main(argv=None):
         elif options.command == "prepare-replay":
             report = prepare_replay(options.recording, options.game_root, options.asi, options.ini, options.directory,
                                     options.variant, options.window, options.warmup, options.full, options.backend)
+        elif options.command == "compare-matrix":
+            report = compare_matrix(options.runs, summarize, compare_observations)
         elif options.command == "compare-replays":
             report = compare_replays(options.runs, summarize, compare_observations, options.live_baseline_fps)
         elif options.command == "clip-record":

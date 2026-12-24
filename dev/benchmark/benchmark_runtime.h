@@ -7,6 +7,10 @@ namespace sap_benchmark
 // All calls belong to the game/render thread. A private build behaves like
 // SAP_PROFILE unless the benchmark environment is explicitly configured.
 bool ReplayConfigured() noexcept;
+bool MeasuringReplay() noexcept;
+inline unsigned char cameraMatrices[128]{};
+inline bool instrumentationOnly = false;
+inline constexpr unsigned replayWidth = 2560, replayHeight = 1440;
 bool Active() noexcept;
 bool Probe() noexcept;
 bool Detailed() noexcept;

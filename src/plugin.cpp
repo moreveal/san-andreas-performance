@@ -633,7 +633,7 @@ void __cdecl ServiceFrame() noexcept
     // Use the ordinary menu transition before measurement. Keep the same
     // ASI and hook installation for both sides of a master-switch screen.
     static const bool startDisabled = sap_benchmark::ReplayConfigured() &&
-        settings::Read(pluginModule, L"Benchmark", L"StartDisabled") == 1;
+        (sap_benchmark::instrumentationOnly || settings::Read(pluginModule, L"Benchmark", L"StartDisabled") == 1);
     static bool requested = false;
     if (startDisabled && !requested && performance::IsEnabled())
     {
@@ -656,6 +656,10 @@ void __cdecl ServiceFrame() noexcept
                        params->BackBufferWidth, params->BackBufferHeight, *reinterpret_cast<int*>(0xB76844),
                        *reinterpret_cast<int*>(0xB76840), 0);
     SAP_TIME(Service);
+#endif
+#ifdef SAP_BENCHMARK
+    if (sap_benchmark::instrumentationOnly)
+        return;
 #endif
     if (audioModule && performance::InForeground())
     {
@@ -1625,6 +1629,8 @@ void Install(HMODULE module) noexcept
 {
     pluginModule = module;
 #ifdef SAP_BENCHMARK
+    sap_benchmark::instrumentationOnly = sap_benchmark::ReplayConfigured() &&
+        settings::Read(module, L"Benchmark", L"InstrumentationOnly") == 1;
     const auto probeMode = settings::Read(module, L"Benchmark", L"ProbePackets");
     frame_tuning::probePackets = probeMode <= 3 ? probeMode : 0;
     if (frame_tuning::probePackets) sap_benchmark::BootMarker("packet_diagnostic");
@@ -1634,6 +1640,9 @@ void Install(HMODULE module) noexcept
         return;
 #ifdef SAP_PROFILE
     if (imageBase == 0x400000 && IsProcessorFeaturePresent(PF_XMMI64_INSTRUCTIONS_AVAILABLE) &&
+#ifdef SAP_BENCHMARK
+        !sap_benchmark::instrumentationOnly &&
+#endif
         settings::Read(module, L"World", L"RenderWareCPU") == 1)
     {
         // Independent, whole-function contracts. Leave foreign jumps and
@@ -1667,11 +1676,15 @@ void Install(HMODULE module) noexcept
     const bool boundsMatch = NativeTouchBoundsMatch();
     const bool renderMatches = NativeStencilRenderMatches();
     constexpr std::array<std::uintptr_t, 0> raw{};
-    // Match both init calls and the light-count reset, allowing mods to
-    // redirect either call without changing the surrounding Idle code.
+    // Verify the sprite calls in Idle with either adjacent native sequence.
+    // The timer update and the light-count reset can be patched independently.
+    constexpr auto timerTail = kSpriteInitCall - 18;
     const bool frameMatches =
-        imageBase == 0x400000 && MatchesFunction(kSpriteInitCall, 20, 0x489906708B7AA91Aull,
-                                                 std::array{kSpriteInitCall + 1, kSpriteInitCall + 6});
+        imageBase == 0x400000 &&
+        (MatchesFunction(timerTail, 28, 0xB4D7B4AEEF0A9F9Cull,
+                         std::array{kSpriteInitCall - 4, kSpriteInitCall + 1, kSpriteInitCall + 6}) ||
+         MatchesFunction(kSpriteInitCall, 20, 0x489906708B7AA91Aull,
+                         std::array{kSpriteInitCall + 1, kSpriteInitCall + 6}));
     const auto frameTarget = frameMatches ? CallTarget(kSpriteInitCall, imageBase) : 0;
     const bool canHookFrame =
         ExecutableAllocation(frameTarget, 1) != 0 &&
@@ -1700,7 +1713,12 @@ void Install(HMODULE module) noexcept
             audioModule = module;
 #ifdef SAP_BENCHMARK
             sap_benchmark::InstallNativeCapture();
-
+            if (sap_benchmark::instrumentationOnly)
+            {
+                presentation::Install();
+                sap_benchmark::BootMarker("instrumentation_only");
+                return;
+            }
 #endif
             InstallMouse();
             InstallPrelight();
@@ -1713,6 +1731,10 @@ void Install(HMODULE module) noexcept
         }
     }
 
+#ifdef SAP_BENCHMARK
+    if (sap_benchmark::instrumentationOnly)
+        return;
+#endif
     if (collisionMatches)
     {
         InstallCollision();

@@ -145,10 +145,11 @@ struct Record
     long long metrics[sap_profile::Count]{};
     unsigned events[sap_profile::Events]{};
     unsigned char states[features::Count]{};
+    unsigned char camera[128]{};
 };
 #pragma pack(pop)
 static_assert(sizeof(Header) == 48);
-static_assert(sizeof(Record) == 340, "Update the trace version and CLI when the frame layout changes.");
+static_assert(sizeof(Record) == 468, "Update the trace version and CLI when the frame layout changes.");
 static_assert(sizeof(unsigned) == 4 && sizeof(long long) == 8);
 
 struct Capture
@@ -221,6 +222,7 @@ struct Capture
         }
         const auto& config = Config();
         Header header;
+        header.version = 3;
         header.recordSize = sizeof(Record);
         header.count = static_cast<unsigned>(frames.size());
         header.mode = static_cast<unsigned>(config.mode);
@@ -331,6 +333,7 @@ struct Capture
         }
         started = true;
         Record record;
+        std::copy(std::begin(cameraMatrices), std::end(cameraMatrices), record.camera);
         record.ticks = ticks;
         record.width = width;
         record.height = height;
@@ -377,6 +380,11 @@ BOOL CALLBACK CheckWindow(HWND window, LPARAM parameter) noexcept
     }
     return TRUE;
 }
+}
+
+bool MeasuringReplay() noexcept
+{
+    return capture.measurement.load(std::memory_order_relaxed) == Measurement::Measuring;
 }
 
 bool ReplayConfigured() noexcept { return ReplayMode(Config().mode); }

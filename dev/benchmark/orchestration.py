@@ -329,6 +329,15 @@ def inspect_record(directory, verify_live=True):
     return plan, report
 
 
+def replay_camera(value):
+    if value:
+        coords = [float(v) for v in value.split()]
+        if (len(coords) != 6 or not all(math.isfinite(x) and abs(x) <= 5000 for x in coords)
+                or math.dist(coords[:3], coords[3:]) < 1):
+            raise ValueError('expected six finite camera coordinates with distinct eye and target')
+    return value
+
+
 def prepare_replay(recording, game_root, asi, ini, directory, variant, window, warmup, full=False, backend='recorded'):
     if warmup is not None and (warmup < 0 or warmup > 100000):
         raise ValueError('unsupported warmup frame count')
@@ -381,6 +390,9 @@ def prepare_replay(recording, game_root, asi, ini, directory, variant, window, w
         'runtime_verified': False,
         'replay_validated': False,
     }
+    camera = replay_camera(os.environ.get('SAP_BENCH_CAMERA', ''))
+    if camera:
+        report['environment']['SAP_BENCHMARK_CAMERA'] = camera
     write_json(directory / REPLAY_PLAN, report)
     return report
 
@@ -410,6 +422,8 @@ def replay_environment(directory, plan):
         'SAP_BENCHMARK_WARMUP': plan['environment']['SAP_BENCHMARK_WARMUP'],
         'SAP_BENCHMARK_DETAILED': detail,
     }
+    if 'SAP_BENCHMARK_CAMERA' in plan['environment']:
+        env['SAP_BENCHMARK_CAMERA'] = replay_camera(plan['environment']['SAP_BENCHMARK_CAMERA'])
     if plan['environment'] != env:
         raise ValueError('replay plan environment changed or unsupported window mode')
     if validation_frame(recording) != plan['visual_frame']:
@@ -460,7 +474,7 @@ def collect_execution(directory, execution, summarize, capture, warmup, window, 
             or status.get('last_sequence') != capture['last_native_sequence'] or status.get('network_transport_blocked') is not True
             or status.get('server_connection_observed') is not False):
         failures.append('native or semantic replay incomplete or transport unverified')
-    if require_trace and (not trace or trace['kind'] != 'replay_measurement' or trace['window_mode'] != WINDOW_MODES[window]
+    if require_trace and (not trace or not trace.get('render_contract_verified') or trace['kind'] != 'replay_measurement' or trace['window_mode'] != WINDOW_MODES[window]
             or trace['completion'] != 'complete' or not trace['statistics'] or trace['detailed'] != detail
             or trace['warmup_frames'] != warmup or trace['frame_count'] + trace['warmup_frames'] != capture['measured_clock_records']):
         failures.append('measured replay frames incomplete or mismatched')
@@ -728,6 +742,10 @@ def compare_replays(directories, summarize, compare_observations, live_baseline_
     diagnostics = {name: {'functional': compare_checkpoints(directories[a] / 'functional.sapchkp', directories[b] / 'functional.sapchkp'),
                           'visual': compare_visual_files(directories[a] / 'visual/checkpoint.bmp', directories[b] / 'visual/checkpoint.bmp')}
                    for a, b, name in pairs}
+    if any(not item['functional'].get('match') for item in diagnostics.values()):
+        return {**report, 'verdict': 'functional_workload_mismatch', 'checkpoint_and_visual_diagnostics': diagnostics}
+    if any(run.get('visual') for run in runs) and any(not item['visual'].get('passed') for item in diagnostics.values()):
+        return {**report, 'verdict': 'visual_mismatch', 'checkpoint_and_visual_diagnostics': diagnostics}
     qualified = {**report, 'comparison_qualified': True, 'qualification': 'approximate_gameplay',
             'verdict': 'qualified_approximate_gameplay_comparison', 'metrics': comparison['metrics'],
             'repeated_measurements': len(directories) == 4, 'checkpoint_and_visual_diagnostics': diagnostics}
@@ -740,3 +758,90 @@ def compare_replays(directories, summarize, compare_observations, live_baseline_
             'observed_replay_fps_ratio': ratio, 'estimated_live_candidate_fps': live_baseline_fps * ratio,
             'absolute_live_fps_verified': False, 'limitation': 'Assumes measured replay ratio transfers to the calibrated live workload.'}
     return qualified
+
+
+def compare_matrix(directories, summarize, compare_observations):
+    """Match archived qualified runs, including runs whose large assets were recycled."""
+    groups = {(backend, variant): [] for backend in ('native', 'recorded') for variant in ('A', 'B')}
+    reference = recorded = checkpoint = None
+    configs = {}
+    images = {}
+    visual_groups = set()
+    intervals = []
+    for directory in directories:
+        plan = read_json(directory / REPLAY_PLAN)
+        run = read_json(directory / RUN_REPORT)
+        proof = read_json(directory / RUNTIME_REPORT)
+        marker = plan['fixture_marker']
+        backend, variant = plan['backend'], plan['variant']
+        path = directory / 'observation.sapbench'
+        trace = summarize(path)
+        if (not run['qualified'] or run['failures'] or not full_coverage(marker)
+                or not trace['render_contract_verified']
+                or proof['replay_plan_sha256'] != sha256_file(directory / REPLAY_PLAN)
+                or proof['observation_sha256'] != trace['sha256']
+                or proof['launcher_report_sha256'] != sha256_file(directory / 'launcher/boot.json')
+                or proof['native_status_sha256'] != sha256_file(directory / 'native-replay.json')
+                or proof['backend'] != backend or proof['exit_code'] != 0
+                or trace['sap_enabled'] != (variant == 'B') or trace['detailed']
+                or trace['kind'] != 'replay_measurement' or trace['resolution'] != [2560, 1440]
+                or trace['warmup_frames'] + trace['frame_count'] != plan['capture']['measured_clock_records']):
+            raise ValueError('incomplete or inconsistent matrix evidence')
+        current = inspect_checkpoints(directory / 'functional.sapchkp', plan['capture']['clock_records'])
+        if checkpoint is None:
+            checkpoint = current
+        if checkpoint != current:
+            raise ValueError('different functional checkpoints or visible workload')
+        boot = (directory / 'launcher/boot.log').read_text(encoding='utf8').splitlines()
+        if plan.get('environment', {}).get('SAP_BENCHMARK_CAMERA') and 'fixed_camera_applied' not in boot:
+            raise ValueError('fixed camera was requested but not applied')
+        if ('instrumentation_only' in boot) != (variant == 'A'):
+            raise ValueError('expected instrumentation-only A and SAP B')
+        if run.get('visual_diagnostic_requested'):
+            visual_groups.add((backend, variant))
+            image = directory / 'visual/checkpoint.bmp'
+            visual = run.get('visual') or {}
+            if (visual.get('failures') != [] or visual.get('sha256') != sha256_file(image)
+                    or (visual.get('snapshot') or {}).get('game_frame') != plan['visual_frame']):
+                raise ValueError('missing or inconsistent visual checkpoint')
+            if images.setdefault(backend, visual['sha256']) != visual['sha256']:
+                raise ValueError('visual mismatch within backend')
+        if backend == 'native':
+            if not native_d3d9_loaded(directory):
+                raise ValueError('missing native D3D9 evidence')
+        else:
+            inventory = directory / 'functional.sapchkp.runtime.jsonl'
+            snapshots = inventory_snapshots(inventory)
+            if not snapshots or not inspect_inventory(inventory)['complete'] or not all(
+                    any(m['location'] == 'game' and m['path'].casefold() == 'd3d9.dll'
+                        for m in snapshot['modules']) for snapshot in snapshots):
+                raise ValueError('missing recorded D3D9 evidence')
+            recorded = marker
+        conditions = (plan['capture'], plan['record_plan_sha256'], marker['asi_sha256'],
+                      marker['entry_sha256'], marker['player_modules'], plan['visual_frame'],
+                      trace['window_mode'], trace['warmup_frames'], trace['successful_show_raster_calls'],
+                      trace['camera_sha256'], plan.get('environment', {}).get('SAP_BENCHMARK_CAMERA'))
+        if reference is None:
+            reference = conditions
+        if conditions != reference or configs.setdefault(variant, marker['ini_sha256']) != marker['ini_sha256']:
+            raise ValueError('different replay inputs, settings, build or submission count')
+        intervals.append((datetime.fromisoformat(proof['started_utc']), datetime.fromisoformat(proof['finished_utc'])))
+        groups[backend, variant].append((path, marker))
+    if visual_groups and visual_groups != set(groups):
+        raise ValueError('missing visual pass for a matrix configuration')
+    if len({len(group) for group in groups.values()}) != 1 or not recorded:
+        raise ValueError('expected equal nonzero Native and DXVK A/B counts')
+    intervals.sort()
+    if any(a >= b for a, b in intervals) or any(a[1] > b[0] for a, b in zip(intervals, intervals[1:])):
+        raise ValueError('invalid or overlapping measurements')
+    for (backend, _), group in groups.items():
+        if any(not matching_game_dependencies(recorded, marker, backend) for _, marker in group):
+            raise ValueError('expected identical dependencies except verified DXVK')
+    results = {}
+    for name, backend in [('native', 'native'), ('dxvk', 'recorded')]:
+        baseline = [path for path, _ in groups[backend, 'A']]
+        candidate = [path for path, _ in groups[backend, 'B']]
+        comparison = compare_observations(baseline, candidate)
+        results[name] = {**comparison, 'kind': 'matched_replay_pair', 'verdict': 'approximate_gameplay',
+                         'runs_per_mode': len(baseline), 'visual_checked': bool(visual_groups)}
+    return results

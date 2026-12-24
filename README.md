@@ -6,7 +6,7 @@ SAP targets the largest measured reductions in frame time while preserving the o
 
 ## Installation
 
-Requires an ASI loader.
+Requires an ASI loader. Native D3D9 is the default target. DXVK is optional. Keep the existing graphics chain and install only the ASI. See the [device checks and measurement limits](dev/benchmark/native-d3d9.md).
 
 1. Download [SanAndreasPerformance.asi](https://github.com/moreveal/san-andreas-performance/releases/latest/download/SanAndreasPerformance.asi).
 2. Copy it to your GTA San Andreas folder or your ASI loader's `scripts` folder.
