@@ -1,8 +1,15 @@
 #include "world_compat.h"
+#include "audio_runtime.h"
 #include <array>
 
 int main()
 {
+    constexpr std::uintptr_t imports[]{1, 23, 45};
+    unsigned char factory[]{0x8B, 0x44, 0x24, 0x0C, 0x55, 0x56};
+    if (!audio_compat::NativeFactory(imports, 3, 23, factory) ||
+        audio_compat::NativeFactory(imports, 3, 42, factory)) return 51;
+    factory[0] = 0xE9;
+    if (audio_compat::NativeFactory(imports, 3, 23, factory)) return 52;
     using namespace world_compat;
     static_assert(Choose(false, false) == Mode::Stock);
     static_assert(Choose(false, true) == Mode::Stock);

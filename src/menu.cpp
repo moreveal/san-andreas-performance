@@ -159,7 +159,7 @@ void Panel()
         "Сортирует объекты SA-MP по расстоянию с сохранением порядка.",
         "Ускоряет вставку в очередь прозрачных объектов.",
         "Ускоряет обработку ссылок при поиске пешеходов.",
-        "Встроенный аудиомодуль уступает место внешнему AudioRuntime.",
+        "Внешний звуковой движок сохраняет управление звуком.",
         "Фоновый вывод кадров для совместимых оконных устройств D3D9.",
         "Меню читает мышь через Windows. Игровая чувствительность не применяется."
     };
@@ -207,7 +207,7 @@ void Panel()
         "Sorts SA-MP objects by distance with stable ordering.",
         "Speeds up insertion into the transparency queue.",
         "Processes references faster during pedestrian searches.",
-        "The built-in audio module yields to external AudioRuntime.",
+        "SAP leaves external audio engines in control.",
         "Asynchronous presentation for compatible windowed D3D9 devices.",
         "Uses Windows mouse input independently of game sensitivity."
     };

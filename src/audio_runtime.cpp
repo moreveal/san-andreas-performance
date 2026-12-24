@@ -30,9 +30,38 @@ void ApplyMode(bool active) noexcept
     audioActive = active;
 }
 
+bool NativeGameAudio() noexcept
+{
+    const auto eax = GetModuleHandleW(L"eax.dll");
+    if (!eax) return false;
+    const auto factory = GetProcAddress(eax, "EAXDirectSoundCreate8");
+    const auto base = reinterpret_cast<const unsigned char*>(GetModuleHandleW(nullptr));
+    if (!factory || !base) return false;
+    // Some loaders replace or remove import metadata. Keep that route untouched.
+    __try
+    {
+        const auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0 || dos->e_lfanew > 65536) return false;
+        const auto nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+        if (nt->Signature != IMAGE_NT_SIGNATURE ||
+            nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_IAT) return false;
+        const auto& iat = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IAT];
+        const auto size = nt->OptionalHeader.SizeOfImage;
+        if (!iat.VirtualAddress || iat.VirtualAddress >= size || iat.Size > size - iat.VirtualAddress ||
+            iat.Size > 65536 || iat.Size % sizeof(std::uintptr_t)) return false;
+        return audio_compat::NativeFactory(reinterpret_cast<const std::uintptr_t*>(base + iat.VirtualAddress),
+            iat.Size / sizeof(std::uintptr_t), reinterpret_cast<std::uintptr_t>(factory),
+            reinterpret_cast<const unsigned char*>(factory));
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
 DWORD WINAPI StartAudioWorker(void* module)
 {
-    if (GetModuleHandleW(L"AudioRuntime.asi"))
+    if (GetModuleHandleW(L"AudioRuntime.asi") || !NativeGameAudio())
     {
         features::Set(features::Audio, features::External);
         return 0;
