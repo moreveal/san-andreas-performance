@@ -8,14 +8,21 @@ namespace sap_profile
 {
 enum Metric { Service, Visible, Lod, Alpha, Grass, Stencil, Text, Show, Wait, Prepare, Validate, State, Select,
               Ranges, Capture, Replay, Early, Played, TextCalls, TextHits, ShowCalls, WaitCalls,
-              SummaryCount, ShadowProcess = SummaryCount, WorkerWait, Count };
+              SummaryCount, ShadowProcess = SummaryCount, WorkerWait, NativeText, NativeShow, Count };
 enum Event { Trial, SizeSkip, DeviceSkip, LoopSkip, ContractSkip, PipelineSkip, SceneSkip, ObjectSkip,
              MaterialSkip, Eligible, ShortRun, Accepted, BeginJob, StateSkip, Stock, CaptureJob, Matched, Normal, Fast, NoRecorder, ResetPending, CallbacksBusy, RouteLost, Events };
+// Absolute QPC marks on the frame owner. A missing hook leaves its mark unset.
+struct Marks
+{
+    long long process{}, stencil{}, show{}, shown{};
+};
 struct Frame
 {
     unsigned event[Events]{};
     long long value[Count]{};
     long long ticks{};
+    Marks marks{};
+    long long cpu100ns{-1};
     unsigned width{}, height{}, nearby{}, distant{}, paths{};
     unsigned disabled{}, gameFrame{}, sortObjects{}, attachmentQueries{}, textDraws{}, textReuses{};
     unsigned resourceRefs{}, uniqueResources{}, textureRefs{}, textureQueries{};
@@ -42,10 +49,21 @@ struct Timer
     {
         if (owner.load(std::memory_order_relaxed) != GetCurrentThreadId()) return;
         const bool continuous = m == Service || m == Show || m == Wait || m == Stencil ||
-                                m == ShadowProcess || m == WorkerWait || m == Text;
+                                m == ShadowProcess || m == WorkerWait || m == Text || m == NativeText || m == NativeShow;
         if (current.detailed || (continuous && current.recording)) start = Now();
+        if (!start) return;
+        auto& marks = current.marks;
+        if (m == ShadowProcess && !marks.process) marks.process = start;
+        if (m == Stencil && !marks.stencil) marks.stencil = start;
+        if (m == Show && !marks.show) marks.show = start;
     }
-    ~Timer() { if (start) current.value[metric] += Now() - start; }
+    ~Timer()
+    {
+        if (!start) return;
+        const auto end = Now();
+        current.value[metric] += end - start;
+        if (metric == Show) current.marks.shown = end;
+    }
 };
 void Begin(HMODULE module, bool focused, bool on, unsigned width, unsigned height, int nearCount, int farCount,
            unsigned paths) noexcept;

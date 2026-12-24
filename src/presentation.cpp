@@ -405,7 +405,11 @@ BOOL ShowRaster(const ShowHook& hook, void* raster, int display, char flags) noe
     queue.showing = true;
     const bool nested = world_layer::assets::presenting;
     world_layer::assets::presenting = true;
-    const auto result = hook.get_trampoline()(raster, display, flags);
+    BOOL result;
+    {
+        SAP_TIME(NativeShow);
+        result = hook.get_trampoline()(raster, display, flags);
+    }
     world_layer::assets::presenting = nested;
     queue.showing = showing;
     if (result && !showing)

@@ -36,7 +36,7 @@ Drag the header to move the menu. SAP follows the Windows display language when 
 4. **Make one ASI enough.** Keep the menu compact and let SAP choose rendering paths automatically. It compares frame times at different scene densities and retries inconclusive comparisons later.
 5. **Keep the code small.** Prefer the simplest change that delivers a repeatable improvement. Retire experiments that cost more than they save.
 
-The public ASI excludes the profiler and experimental packet renderer. When the game continues running in the background, SAP limits it to about 60 FPS.
+The public ASI excludes the profiler and experimental packet renderer. SAP leaves the foreground FPS limit, VSync and simulation step alone. It does not install an FPS unlocker. When the game continues running in the background, SAP limits it to about 60 FPS.
 
 ## Performance
 
@@ -62,6 +62,10 @@ One 2560×1440 session covered 5,218 intervals. Camera paths and scene density d
 | On | 1,693 | 156.6 | 63.6 | 7.53 / 8.08 | 51.79 |
 
 The text cache reused 4,248 of 6,061 observed calls with SAP on. A 44-frame stock shadow probe had a 5.59 ms median between single-pass blocks at 4.22 and 3.92 ms. RC1 starts shadow comparisons on the incumbent and cuts costly stock trials short. The worst stall fell outside sampled hook timings. Its cause and the effect of RC1 need in-game verification.
+
+### RC1 live follow-up
+
+All 10,083 intervals at 2560×1440 had SAP enabled. With at least 800 near-list entries, RC1 averaged 128.3 FPS (1% low 29.9, p95/p99 8.77/10.07 ms), previously 138.7 FPS (50.2, 8.39/9.34 ms). The SA-MP sort workload ranges were disjoint (101–222 vs 44–63 items), preventing a matched comparison. All seven stalls over 50 ms spent under 0.6 ms each in ShowRaster. Three shorter stalls spent 27–41 ms there. The longest stalls remain unexplained.
 
 ### CPU microbenchmarks
 

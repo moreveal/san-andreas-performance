@@ -13,12 +13,24 @@ namespace sap_profile
 namespace
 {
 long long frequency, previous, origin;
+// Windows CPU accounting is coarse. Use only to classify long stalls.
+long long ThreadTime() noexcept
+{
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) return -1;
+    const auto ticks = [](FILETIME t) {
+        return (static_cast<long long>(t.dwHighDateTime) << 32) | t.dwLowDateTime;
+    };
+    return ticks(kernel) + ticks(user);
+}
+
 unsigned randomState = 1729;
 wchar_t file[MAX_PATH], fallback[MAX_PATH];
 unsigned segment{};
 struct Sample
 {
-    long long ticks;
+    long long ticks, begin, cpu100ns, nativeText, nativeShow;
+    Marks marks;
     unsigned frame, nearby, lods, paths, objects, attachments, text, hits;
     unsigned resourceRefs, uniqueResources, textureRefs, textureQueries;
     float x, y, z, heading;
@@ -37,7 +49,8 @@ struct Window
     double end{};
     void Add(const Frame& f)
     {
-        rows[frames] = {f.ticks, f.gameFrame, f.nearby, f.distant, f.paths, f.sortObjects,
+        rows[frames] = {f.ticks, previous, f.cpu100ns, f.value[NativeText], f.value[NativeShow], f.marks,
+            f.gameFrame, f.nearby, f.distant, f.paths, f.sortObjects,
             f.attachmentQueries, f.textDraws, f.textReuses,
             f.resourceRefs, f.uniqueResources, f.textureRefs, f.textureQueries, f.camera[0], f.camera[1], f.camera[2], f.heading,
             f.detailed, f.value[Service], f.value[Visible], f.value[Lod], f.value[Alpha], f.value[Grass],
@@ -93,7 +106,8 @@ bool SaveFrames(const wchar_t* summary, const Window& w)
         std::fputs("segment,window_end_s,game_frame,frame_ms,on,disabled_mask,width,height,nearby,lods,"
                    "camera_x,camera_y,camera_z,heading,paths,sort_items,attachment_queries,text_calls,text_hits,"
                    "sampled,service_us,visible_us,lod_us,alpha_us,grass_us,stencil_us,text_us,show_us,drain_us,"
-                   "resource_refs,unique_resources,texture_refs,texture_queries,shadow_process_us,worker_wait_us\n", out);
+                   "resource_refs,unique_resources,texture_refs,texture_queries,shadow_process_us,worker_wait_us,"
+                   "process_at_us,stencil_at_us,show_at_us,after_show_us,native_text_us,native_show_us,thread_cpu_ms\n", out);
     const auto& t = w.totals;
     for (unsigned i = 0; i < w.frames; ++i)
     {
@@ -108,9 +122,21 @@ bool SaveFrames(const wchar_t* summary, const Window& w)
             std::fprintf(out, ",%.3f,%.3f,%.3f,%.3f", us(r.visible), us(r.lod), us(r.alpha), us(r.grass));
         else
             std::fputs(",,,,", out);
-        std::fprintf(out, ",%.3f,%.3f,%.3f,%.3f,%u,%u,%u,%u,%.3f,%.3f\n",
+        std::fprintf(out, ",%.3f,%.3f,%.3f,%.3f,%u,%u,%u,%u,%.3f,%.3f",
                      us(r.stencil), us(r.textTime), us(r.show), us(r.wait), r.resourceRefs,
                      r.uniqueResources, r.textureRefs, r.textureQueries, us(r.process), us(r.workerWait));
+        const auto writeMark = [&](long long mark, bool remaining = false) {
+            std::fputc(',', out);
+            if (mark >= r.begin && mark <= r.begin + r.ticks)
+                std::fprintf(out, "%.3f", us(remaining ? r.begin + r.ticks - mark : mark - r.begin));
+        };
+        writeMark(r.marks.process);
+        writeMark(r.marks.stencil);
+        writeMark(r.marks.show);
+        writeMark(r.marks.shown, true);
+        std::fprintf(out, ",%.3f,%.3f,", us(r.nativeText), us(r.nativeShow));
+        if (r.cpu100ns >= 0) std::fprintf(out, "%.4f", r.cpu100ns / 10000.0);
+        std::fputc('\n', out);
     }
     const bool ok = !std::ferror(out);
     return std::fclose(out) == 0 && ok;
@@ -257,12 +283,14 @@ void Begin(HMODULE, bool focused, bool on, unsigned width, unsigned height, int 
     if (!origin)
         origin = now;
     const bool running = requested && focused;
+    const auto cpu = running ? ThreadTime() : -1;
     const auto disabled = features::disabledMask.load(std::memory_order_relaxed);
     const bool changed = !running || current.disabled != disabled || current.on != on || width != current.width || height != current.height;
     auto& w = windows[slot];
     if (previous && !changed && now > previous && now - previous < frequency * 5)
     {
         current.ticks = now - previous;
+        current.cpu100ns = current.cpu100ns >= 0 && cpu >= current.cpu100ns ? cpu - current.cpu100ns : -1;
         w.Add(current);
         for (unsigned i = 0; i < 9; ++i)
             passFrames[slot][i] += (current.paths >> i) & 1;
@@ -283,6 +311,7 @@ void Begin(HMODULE, bool focused, bool on, unsigned width, unsigned height, int 
         ++segment;
     previous = running ? now : 0;
     current = {};
+    current.cpu100ns = cpu;
     current.on = on;
     current.disabled = disabled;
     current.recording = running;

@@ -40,6 +40,8 @@ Follow the [rendering rules](#rendering-rules) and [design principles](../README
 
 ## Interpreting the CSV
 
+In the frame CSV, process_at_us, stencil_at_us and show_at_us mark the first entry into each hook relative to the interval start. after_show_us measures the time from the last ShowRaster return to the next service boundary. Missing marks are blank. native_text_us and native_show_us include downstream callbacks inside the text and show timers. Do not sum nested timings. thread_cpu_ms measures owner-thread kernel plus user time. Windows accounting is coarse, so interpret it only over long stalls or groups of frames. A gap between elapsed and CPU time alone cannot identify a driver, mod or blocking call.
+
 - Each row covers roughly a second. Group by on, resolution and comparable scenes.
   Use sum(frames)/sum(seconds) across rows. Do not average percentiles.
 - FPS is measured between existing ServiceFrame calls. It includes game work and waits.

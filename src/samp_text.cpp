@@ -328,7 +328,11 @@ __declspec(noinline) int RecordGlyphs(DrawTextMethod<Char> native, Font* font, S
                                       Entry& entry) noexcept
 {
     Capture capture(sprite, color);
-    const auto result = native(font, &capture, text, length, rect, flags, color);
+    int result;
+    {
+        SAP_TIME(NativeText);
+        result = native(font, &capture, text, length, rect, flags, color);
+    }
     if (!capture.compatible || capture.count == 0 || result <= 0)
         return result;
     try
@@ -373,7 +377,10 @@ int CachedDraw(DrawTextMethod<Char> native, Font* font, Sprite* sprite, const Ch
     SAP_TIME(Text);
     SAP_COUNT(TextCalls);
     SAP_TRACE_ADD(textDraws, 1);
-    const auto original = [&] { return native(font, sprite, text, length, rect, flags, color); };
+    const auto original = [&] {
+        SAP_TIME(NativeText);
+        return native(font, sprite, text, length, rect, flags, color);
+    };
     const bool measure = (flags & DT_CALCRECT) != 0;
     if (!performance::IsEnabled() || !features::Allowed(features::Text) || insideHook || !sampImage.Contains(caller) || !text || !rect ||
         (flags & DT_MODIFYSTRING) != 0 || !StableRect(*rect) || ((sprite == nullptr) != measure) ||

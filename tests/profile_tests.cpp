@@ -28,6 +28,18 @@ int main()
             }
             if (!current.value[WorkerWait] || current.value[Visible]) return 8;
         }
+        {
+            SAP_TIME(ShadowProcess);
+            SAP_TIME(Stencil);
+            SAP_TIME(Show);
+            SAP_TIME(NativeShow);
+            SAP_TIME(NativeText);
+            const auto tick = Now();
+            while (Now() == tick) YieldProcessor();
+        }
+        if (!current.marks.process || current.marks.stencil < current.marks.process ||
+            current.marks.show < current.marks.stencil || current.marks.shown <= current.marks.show ||
+            !current.value[NativeShow] || !current.value[NativeText]) return 9;
         current.gameFrame = i;
         current.resourceRefs = 10;
         current.uniqueResources = 3;
@@ -87,7 +99,8 @@ int main()
         {
             unsigned columns = 1;
             for (const char* c = first; *c; ++c) columns += *c == ',';
-            if (columns != 35) return 7;
+            if (columns != 42) return 7;
+            if (!lines && !strstr(first, "after_show_us,native_text_us,native_show_us,thread_cpu_ms")) return 10;
             if (lines == 1 && (!strstr(first, ",123.500,") || !strstr(first, ",10,3,8,2"))) return 5;
             if (lines == 257 && !strstr(first, ",0x01000000,")) return 6;
             ++lines;
