@@ -109,6 +109,47 @@ void TestSplitDecisions()
     Check(!choice.Use(Pass::World), "Retry a previously successful choice");
 }
 
+void TestLayerWarmup()
+{
+    for (auto pass : {Pass::World, Pass::Lod})
+    {
+        Selector delayed;
+        unsigned attempts = 0;
+        for (unsigned frame = 0; frame < 250; ++frame)
+        {
+            const bool use = delayed.Use(pass, true);
+            if (use && ++attempts >= 29)
+                delayed.LayerReused(pass);
+            delayed.FinishFrame(!use ? 10 : attempts < 29 ? 15 : 6, 600);
+        }
+        Check(delayed.Stable(pass), "A delayed bake must not trigger the four-frame slow-path cutoff");
+
+        Selector unavailable;
+        unsigned cold = 0;
+        for (unsigned frame = 0; frame < 350; ++frame)
+        {
+            const bool use = unavailable.Use(pass, true);
+            if (use)
+                ++cold;
+            const bool grass = unavailable.Use(Pass::Grass);
+            unavailable.LayerReused(pass == Pass::World ? Pass::Lod : Pass::World);
+            unavailable.FinishFrame(grass || use ? 6 : 10, 600);
+        }
+        Check(cold == 36 && !unavailable.Stable(pass) && unavailable.Stable(Pass::Grass),
+              "A missing layer cannot win or starve independent passes");
+
+        Selector slow;
+        for (unsigned frame = 0; frame < 150; ++frame)
+        {
+            const bool use = slow.Use(pass, true);
+            if (use)
+                slow.LayerReused(pass);
+            slow.FinishFrame(use ? 15 : 10, 600);
+        }
+        Check(!slow.Use(pass, true), "Keep early rejection for costly warm layers");
+    }
+}
+
 void TestDependentTuning()
 {
     Selector choice;
@@ -399,6 +440,7 @@ int main()
     TestStaticRuns();
     TestGainMeter();
     TestSplitDecisions();
+    TestLayerWarmup();
     TestDependentTuning();
     TestEarlyReplayState();
     TestNoisyFrames();

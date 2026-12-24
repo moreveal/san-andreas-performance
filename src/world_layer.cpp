@@ -278,6 +278,17 @@ void VisitStock(void* const* visible, unsigned begin, unsigned end) noexcept
     }
 }
 
+// RenderWare can change the sign of a zero when orthonormalizing a
+// stationary camera. Keep exact equality for every nonzero component.
+bool SameTransform(const D3DMATRIX& a, const D3DMATRIX& b) noexcept
+{
+    for (unsigned row = 0; row < 4; ++row)
+        for (unsigned col = 0; col < 4; ++col)
+            if (a.m[row][col] != b.m[row][col])
+                return false;
+    return true;
+}
+
 struct Camera
 {
     D3DMATRIX view{}, projection{};
@@ -285,8 +296,7 @@ struct Camera
     bool operator==(const Camera& rhs) const noexcept
     {
         return width == rhs.width && height == rhs.height && format == rhs.format &&
-               std::memcmp(&view, &rhs.view, sizeof(view)) == 0 &&
-               std::memcmp(&projection, &rhs.projection, sizeof(projection)) == 0;
+               SameTransform(view, rhs.view) && SameTransform(projection, rhs.projection);
     }
 };
 
@@ -737,7 +747,9 @@ class Layer
             return false;
         const Com<IDirect3DSurface9> depth(dst);
         D3DSURFACE_DESC desc{};
-        if (FAILED(depth->GetDesc(&desc)) || desc.Format != D3DFMT_D24S8 ||
+        // ReadState requires stencil to be disabled. Both layouts provide
+        // the same 24-bit fixed-point depth for the layer.
+        if (FAILED(depth->GetDesc(&desc)) || (desc.Format != D3DFMT_D24S8 && desc.Format != D3DFMT_D24X8) ||
             desc.MultiSampleType != D3DMULTISAMPLE_NONE || desc.Width != width_ || desc.Height != height_)
             return false;
         const auto restore = [&] {
@@ -869,8 +881,15 @@ class Renderer
             Reset();
             device_ = &device;
             observed_ = false;
-            unsupported_ = false;
             savedCount_ = 0;
+        }
+        // Count wall time, not trial frames. A disabled pass may go several
+        // seconds between trials and must not spend each one counting down.
+        if (retryInitAt_)
+        {
+            if (GetTickCount64() < retryInitAt_)
+                return false;
+            retryInitAt_ = 0;
         }
         if (!(camera_ == camera))
         {
@@ -885,8 +904,6 @@ class Renderer
             --retryFrames_;
             return false;
         }
-        if (unsupported_)
-            return false;
         Regions memory;
         if (!StockLoop(pass_, memory) || !NativeContracts(memory) || !KnownBuildingPipeline())
         {
@@ -955,8 +972,10 @@ class Renderer
                 !assets::InstallDevice(&device, texture, entry->streams[0].buffer, entry->indices, nullptr,
                                        &ResetLayers))
             {
-                unsupported_ = true;
+                // A failed allocation or a busy resource observer need not
+                // disable this pass for the entire device lifetime.
                 Reset();
+                retryInitAt_ = GetTickCount64() + 2000;
                 return false;
             }
             observed_ = true;
@@ -1001,7 +1020,6 @@ class Renderer
         {
             const auto& span = saved_[i];
             RenderStock(List(), cursor, span.begin);
-            features::UsedOnce(features::Lod);
             RenderSpan(*device_, camera_, span, layers_[i]);
             cursor = span.end;
         }
@@ -1022,13 +1040,15 @@ class Renderer
             InvalidateSpans();
             return index;
         }
-        features::UsedOnce(features::Visible);
         RenderSpan(*device_, camera_, span, layers_[slot]);
         return span.end - 1;
     }
 
     void Reset() noexcept
     {
+        retryInitAt_ = 0;
+        retryFrames_ = 0;
+        savedCount_ = 0;
         for (auto& cached : layers_)
         {
             cached.layer.Reset();
@@ -1193,6 +1213,8 @@ class Renderer
             }
             if (used)
             {
+                frame_tuning::LayerReused(pass_ == Pass::Lod ? frame_tuning::Pass::Lod : frame_tuning::Pass::World);
+                features::UsedOnce(pass_ == Pass::Lod ? features::Lod : features::Visible);
                 VisitStock(List(), span.begin, span.end);
                 return;
             }
@@ -1217,7 +1239,8 @@ class Renderer
     std::vector<const void*> watched_;
     unsigned savedCount_ = 0, nextCount_ = 0, retryFrames_ = 0;
     std::uint64_t version_ = 0;
-    bool observed_ = false, unsupported_ = false;
+    ULONGLONG retryInitAt_ = 0;
+    bool observed_ = false;
 };
 
 struct Renderers
@@ -1568,7 +1591,7 @@ struct ViewGate
             consecutive = 0;
             return false;
         }
-        if (!consecutive || std::memcmp(&next, &view, sizeof(view)))
+        if (!consecutive || !SameTransform(next, view))
         {
             view = next;
             consecutive = 1;
@@ -1594,7 +1617,7 @@ unsigned __cdecl RenderVisible(unsigned index, const void* loopFrame, const void
         const bool recording = world_packets::Recording();
         if (!recording && !gate.Ready())
             return index;
-        const bool packets = frame_tuning::Use(frame_tuning::Pass::World);
+        const bool packets = frame_tuning::Use(frame_tuning::Pass::World, !recording);
         const bool early = recording && assets::FullObservation() && frame_tuning::Use(frame_tuning::Pass::WorldEarly);
         if (!packets && !early)
             return index;
@@ -1684,7 +1707,7 @@ bool __cdecl RenderLods() noexcept
     const bool recording = world_packets::Recording();
     if (!recording && !gate.Ready())
         return false;
-    const bool packets = frame_tuning::Use(frame_tuning::Pass::Lod);
+    const bool packets = frame_tuning::Use(frame_tuning::Pass::Lod, !recording);
     const bool early = recording && assets::FullObservation() && frame_tuning::Use(frame_tuning::Pass::LodEarly);
     if (!packets && !early)
         return false;

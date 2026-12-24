@@ -59,7 +59,13 @@ void BeginFrame() noexcept
     previous = now;
 }
 
-bool Use(Pass pass) noexcept
+void LayerReused(Pass pass) noexcept
+{
+    if (sampling)
+        selection.LayerReused(pass);
+}
+
+bool Use(Pass pass, bool layer) noexcept
 {
     const bool preview = sap_menu::open && performance::IsEnabled() && performance::InForeground() &&
                          performance::HasCacheHeadroom();
@@ -77,7 +83,7 @@ bool Use(Pass pass) noexcept
         return true;
     }
 #endif
-    const bool use = sampling ? selection.Use(pass) : preview ? selection.Stable(pass) : pass == Pass::Stencil;
+    const bool use = sampling ? selection.Use(pass, layer) : preview ? selection.Stable(pass) : pass == Pass::Stencil;
 #ifdef SAP_PROFILE
     if (use && performance::IsEnabled() && sap_profile::owner.load() == GetCurrentThreadId())
         sap_profile::current.paths |= 1u << static_cast<unsigned>(pass);

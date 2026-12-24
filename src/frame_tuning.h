@@ -54,7 +54,13 @@ class Selector
         active_ = passes;
     }
 
-    bool Use(Pass pass) noexcept
+    void LayerReused(Pass pass) noexcept
+    {
+        if (active_ == static_cast<unsigned>(pass))
+            reused_ = true;
+    }
+
+    bool Use(Pass pass, bool layer = false) noexcept
     {
         const auto p = static_cast<unsigned>(pass);
         seen_ |= 1u << p;
@@ -62,7 +68,10 @@ class Selector
         if (p != parent && active_ == parent)
             return false;
         if (active_ == p)
+        {
+            layerTrial_ = layer;
             return phase_ == 1 || phase_ == 2;
+        }
         const auto& current = choices_[tier_][p];
         if (current.measured)
             return current.enabled;
@@ -115,7 +124,8 @@ class Selector
                 next_ = (p + 1) % passes;
                 startedAt_ = clock_;
                 initialCount_ = entities;
-                step_ = phase_ = 0;
+                step_ = phase_ = waiting_ = 0;
+                layerTrial_ = reused_ = false;
                 break;
             }
         }
@@ -156,6 +166,20 @@ class Selector
 
     void Measure(double ms) noexcept
     {
+        // A baked layer needs a stable camera, watched spans and a bake.
+        // Wait for actual reuse, then let queued work drain as usual. Keep
+        // subsequent misses in the measured cost. Packet trials never wait.
+        if (layerTrial_ && (phase_ == 1 || phase_ == 2) && !step_ && !reused_)
+        {
+            if (++waiting_ >= 36)
+            {
+                // Ineligible scene, not a measured loss. Let other passes run.
+                choices_[tier_][active_].retryAt = clock_ + 5000;
+                active_ = passes;
+            }
+            return;
+        }
+        reused_ = false;
         if (++step_ <= warmup)
             return;
         times_[step_ - warmup - 1] = ms;
@@ -172,7 +196,7 @@ class Selector
             return;
         std::sort(times_.begin(), times_.end());
         blocks_[phase_] = {times_[samples / 2], times_[samples * 9 / 10]};
-        step_ = 0;
+        step_ = waiting_ = 0;
         // A-B-B-A pairs each candidate block with a neighboring stock block.
         // A steady change in scene cost favors opposite members of the two pairs.
         if (++phase_ == 4)
@@ -193,13 +217,15 @@ class Selector
     std::array<Block, 4> blocks_{};
     double clock_ = 0, startedAt_ = 0;
     unsigned tier_ = 0, active_ = passes, next_ = 0, seen_ = 0, initialCount_ = 0;
-    unsigned phase_ = 0, step_ = 0;
+    unsigned phase_ = 0, step_ = 0, waiting_ = 0;
+    bool layerTrial_ = false, reused_ = false;
 };
 
 #ifdef SAP_BENCHMARK
 inline unsigned probePackets = 0;
 inline unsigned probePhase = 0;
 #endif
-bool Use(Pass pass) noexcept;
+bool Use(Pass pass, bool layer = false) noexcept;
+void LayerReused(Pass pass) noexcept;
 void BeginFrame() noexcept;
 } // namespace frame_tuning
