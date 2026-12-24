@@ -130,6 +130,15 @@ int main()
     void* copied[world_packets::device_route::kDeviceMethods]{};
     for (unsigned i = 0; i < world_packets::device_route::kDeviceMethods; ++i)
         copied[i] = slots[i];
+    struct ObservedSlot { unsigned index; };
+    const ObservedSlot commands[]{{37}, {82}};
+    std::array<void*, world_packets::device_route::kDeviceMethods> original{};
+    for (auto command : commands)
+        original[command.index] = copied[command.index];
+    REQUIRE(world_packets::device_route::OriginalDispatch(copied, commands, original));
+    copied[37] = reinterpret_cast<void*>(&Render);
+    REQUIRE(!world_packets::device_route::OriginalDispatch(copied, commands, original));
+    REQUIRE(copied[37] == reinterpret_cast<void*>(&Render));
     copied[6] = nullptr; // GetDirect3D is not a replay dependency.
     copied[7] = reinterpret_cast<void*>(&Render); // Check code location only, never invoke this slot.
     REQUIRE(world_packets::device_route::ReplayGettersValid(copied, regions));

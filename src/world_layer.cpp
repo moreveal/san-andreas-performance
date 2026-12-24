@@ -1337,6 +1337,12 @@ bool EarlyReplayCodeIntact() noexcept
             char line[64];
             sprintf_s(line, "early_changed_code_%08X", static_cast<unsigned>(code.address));
             sap_benchmark::BootMarker(line);
+            for (const auto& region : earlyReplayCode)
+                if (!Matches(region, memory))
+                {
+                    sprintf_s(line, "early_mismatch_%08X", static_cast<unsigned>(region.address));
+                    sap_benchmark::BootMarker(line);
+                }
             return true;
         }();
         (void)noted;

@@ -79,13 +79,29 @@ inline void** Methods(IDirect3DDevice9* device, Regions* regions = nullptr) noex
     return read(table, kDeviceMethods * sizeof(void*)) ? table : nullptr;
 }
 
+// A mutable runtime table can be repopulated between passes. Only accept
+// an exact return to the dispatch we originally observed, never a partial
+// rewrite or a foreign handler. Leave read-only tables untouched.
+template <class Hooks>
+bool OriginalDispatch(void** table, const Hooks& hooks, const std::array<void*, kDeviceMethods>& original) noexcept
+{
+    MEMORY_BASIC_INFORMATION info{};
+    if (!table || VirtualQuery(table, &info, sizeof(info)) != sizeof(info) || info.Protect != PAGE_READWRITE ||
+        !CheckedRegion(info, table, kDeviceMethods * sizeof(void*), false))
+        return false;
+    for (const auto& hook : hooks)
+        if (!original[hook.index] || table[hook.index] != original[hook.index])
+            return false;
+    return true;
+}
+
 // These getters run through the existing chain. They may live in separate
 // modules. Only the command slots we actually intercept require common ownership.
 inline bool ReplayGettersValid(void** table, Regions& regions) noexcept
 {
     if (!table || !regions.Find(table, kDeviceMethods * sizeof(void*)))
         return false;
-    for (unsigned slot : {7u, 9u, 58u}) // GetDeviceCaps, GetCreationParameters, GetRenderState
+    for (unsigned slot : {7u, 58u}) // GetDeviceCaps, GetRenderState
         if (!regions.Find(table[slot], 1, true))
             return false;
     return true;
@@ -95,10 +111,10 @@ inline bool SupportsReplayDevice(IDirect3DDevice9* device, Regions& regions, D3D
 {
     if (!ReplayGettersValid(Methods(device, &regions), regions))
         return false;
-    D3DDEVICE_CREATION_PARAMETERS creation{};
+    // Creation flags describe the request. Verify the live getter through
+    // the chain and keep the per-draw and per-pass state checks.
     DWORD fill = 0;
-    return SUCCEEDED(device->GetCreationParameters(&creation)) && !(creation.BehaviorFlags & D3DCREATE_PUREDEVICE) &&
-           SUCCEEDED(device->GetDeviceCaps(&caps)) && caps.MaxStreams && caps.MaxPrimitiveCount &&
+    return SUCCEEDED(device->GetDeviceCaps(&caps)) && caps.MaxStreams && caps.MaxPrimitiveCount &&
            (caps.DevCaps & D3DDEVCAPS_HWTRANSFORMANDLIGHT) &&
            SUCCEEDED(device->GetRenderState(D3DRS_FILLMODE, &fill)) && fill >= D3DFILL_POINT && fill <= D3DFILL_SOLID;
 }

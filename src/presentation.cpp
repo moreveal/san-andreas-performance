@@ -413,9 +413,6 @@ BOOL ShowRaster(const ShowHook& hook, void* raster, int display, char flags) noe
     if (GetCurrentThreadId() != creationThread.load(std::memory_order_relaxed))
         return hook.get_trampoline()(raster, display, flags);
     auto* device = Game<IDirect3DDevice9*>(kDevice);
-#ifdef SAP_PROFILE
-    world_packets::RetryDevice(device);
-#endif
     const auto& settings = Game<D3DPRESENT_PARAMETERS>(kParameters);
     if (queue.device)
     {
@@ -427,7 +424,14 @@ BOOL ShowRaster(const ShowHook& hook, void* raster, int display, char flags) noe
             queue.device = nullptr;
         }
     }
-    if (!queue.device)
+    // The opt-in recorder owns Present and three of the queue barriers.
+    // Never let both installers compete for a repopulated device table.
+#ifdef SAP_PROFILE
+    const bool reserved = world_packets::Recording();
+#else
+    constexpr bool reserved = false;
+#endif
+    if (!queue.device && !reserved)
     {
         static unsigned retry = 0;
         if (retry)

@@ -10,7 +10,6 @@ struct ReplayInputs;
 using ReadReplayInputs = bool (*)(const void* const*, unsigned, world_layer::assets::Pass, ReplayInputs&);
 #ifdef SAP_PROFILE
 bool Install(HMODULE module, world_layer::assets::ResetObserver resetLayers) noexcept;
-void RetryDevice(IDirect3DDevice9* device) noexcept;
 bool Recording() noexcept;
 bool Available(IDirect3DDevice9* device, device_route::Regions& memory) noexcept;
 void BeginFrame(unsigned frame) noexcept;

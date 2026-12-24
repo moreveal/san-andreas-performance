@@ -98,7 +98,7 @@ was installed with zero selected frames out of 1,020. The trace lacks
 the failed device check and plant counts, so it cannot isolate either veto.
 
 The initial fix checked parent method ownership independently of
-table storage. An unsuccessful packet bootstrap gets one retry before
+table storage. At that revision an unsuccessful packet bootstrap got one retry before
 presentation binds on the creation thread. Pre-existing unobserved buffers
 remain ineligible. Packet recording remains private and opt-in.
 
@@ -134,3 +134,68 @@ palette (32 candidates) and stay eligible at 16. Successful submission
 is still required for reuse. A new private marker distinguishes nonzero
 plant counts. The revised checks passed isolated Native device and selector
 tests. Activation and performance after these edits remain unmeasured.
+
+## Recovery of normal replay on both devices
+
+The private recorder now waits for an eligible render range. It no longer
+patches the vertex-manager startup call. The original Native trace reported
+creation flags 0x54 (including PUREDEVICE), but the actual fill-mode getter
+succeeded with SOLID. The live read is checked at setup. Per-range state
+reads, shader checks and the matrix palette limits still apply.
+
+Across twelve consecutive Native frames the device table reverted all 51
+command slots to their original functions. A one-time retry was insufficient.
+SAP reattaches only on the same device and writable table, with all command
+predecessors matching and all resource observers still in place. It rejects
+foreign replacements, invalidates asset revisions and checks the installed
+chain again. The private recorder reserves slots shared with the asynchronous
+Present queue, so the queue is inactive during these tests. Public builds
+keep the existing presentation path and exclude the recorder.
+
+A dynamic default-pool vertex stream and a managed stream can have different
+method tables. SAP observes both where needed and shares observers if their
+tables coincide. After a gap in device creation observation, later writes on
+the observed device may establish new buffer coverage. This never fills in
+missing bytes. The original mirror lifetime, revision, DISCARD and presentation
+guards still apply. Incomplete ranges use the stock path.
+
+An intermediate build attempted first-write capture for every untracked
+buffer. On DXVK three runs each had two frames over 33 ms and maxima of
+159–165 ms. The final change restricts this work to a gap in creation
+observation. No backend identification is involved.
+
+### Verification
+
+The following private runs used PacketRenderer=1, the same recorded clip,
+a matching camera digest and verified 2560×1440 rendering. Each includes
+180 warmup and 1,020 measured frames. These are approximate gameplay
+diagnostics. They do not measure the incremental gain against SAP disabled.
+
+| Order | Backend | FPS | Mean ms | 1% low FPS | Max ms |
+|---:|---|---:|---:|---:|---:|
+| 1 | DXVK | 244.63 | 4.088 | 83.79 | 32.52 |
+| 2 | Native | 232.19 | 4.307 | 70.19 | 34.51 |
+| 3 | Native | 253.39 | 3.947 | 79.62 | 30.80 |
+| 4 | DXVK | 251.19 | 3.981 | 82.01 | 31.34 |
+
+All four runs and two additional Native checks on the final build logged
+`packet_normal_played` between measurement start and end. This confirms
+successful playback during calibration, without establishing sustained use
+or a net improvement. An earlier Native run lost a resource observer after
+all command slots reverted. The exact conflicting slot was not logged.
+Additional diagnostics now identify the observer or dispatch rejection.
+The failure did not recur in the four final Native checks. An interrupted
+run flagged by the launcher's concurrent-game guard was excluded.
+
+Early replay remained external. Runtime code differed in both the pixel
+shader setter (0x7F9FF0) and tag check (0x49CCE0). Normal playback preserves
+these callbacks. Skipping either would require evidence of equivalent
+side effects. Grass entered candidate counting but received no positive
+plant triangle groups. A separate low camera trial also had none. Batching
+still needs a vegetation workload. Neither reducing the threshold further
+nor skipping callback checks would validate these paths.
+
+The private and public Release suites passed 11/11 and 5/5 respectively.
+The device test includes rejection of a single foreign command in a copied
+table. In-game visual equivalence, sustained performance, and compatibility
+with additional graphics mods remain unverified.

@@ -727,6 +727,7 @@ class Recorder
     bool Begin(const void* const* entities, unsigned count, Pass pass, ReadReplayInputs readInputs) noexcept
     {
         StateKey state;
+        SAP_PACKET_STAGE("packet_begin");
 #ifdef SAP_BENCHMARK
         if (frame_tuning::probePackets == 3 && frame_tuning::probePhase == 1) return false;
 #endif
@@ -741,6 +742,7 @@ class Recorder
             SAP_TIME(State);
             if (recorder || !usable_ || !state.Read(device_, pass, readInputs != nullptr))
             {
+                SAP_PACKET_STAGE("packet_state_skip");
                 SAP_EVENT(StateSkip);
                 return false;
             }
@@ -1173,7 +1175,14 @@ bool InstallDeviceCommands(IDirect3DDevice9* device, const void* codeOwner) noex
         auto* raw = table[hook.index];
         if (device_route::Region(raw, 1, true) != codeOwner ||
             !VirtualProtect(table + hook.index, sizeof(void*), PAGE_READWRITE, &hook.protection))
+        {
+#ifdef SAP_BENCHMARK
+            char reason[64]{};
+            std::snprintf(reason, sizeof(reason), "packet_command_rejected_%u", unsigned(hook.index));
+            sap_benchmark::BootMarker(reason);
+#endif
             break;
+        }
         original[hook.index] = raw;
     }
     if (writable == hooks.size())
@@ -1273,29 +1282,7 @@ void PrepareDevice(IDirect3DDevice9* gameDevice) noexcept
     features::Set(features::Packets);
 }
 
-constexpr std::uintptr_t kBootstrap = 0x7F6858;
-std::uintptr_t vertexManager = 0;
-
-bool retryDevice = false;
-
-void __cdecl ObserveDevice() noexcept
-{
-    PrepareDevice(*reinterpret_cast<IDirect3DDevice9**>(0xC97C28));
-    retryDevice = !runtime;
-}
-
-__declspec(naked) void BeforeVertexManager()
-{
-    // An earlier ASI may depend on the original register state and return address.
-    __asm {
-        pushfd
-        pushad
-        call ObserveDevice
-        popad
-        popfd
-        jmp dword ptr [vertexManager]
-    }
-}
+bool pendingDevice = false;
 } // namespace
 
 bool Install(HMODULE module, assets::ResetObserver reset) noexcept
@@ -1310,50 +1297,26 @@ bool Install(HMODULE module, assets::ResetObserver reset) noexcept
     }
     if (reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) != 0x400000)
         return false;
-    constexpr unsigned char expected[]{0xe8, 0x02, 0x59, 0xcd, 0xff, 0xe8, 0x2d, 0x4c,
-                                       0x00, 0x00, 0xe8, 0x68, 0x62, 0x00, 0x00, 0xe8};
-    const auto* signature = reinterpret_cast<const void*>(kBootstrap - 15);
-    if (device_route::Region(signature, sizeof(expected) + sizeof(std::uint32_t), true) !=
-            reinterpret_cast<const void*>(0x400000) ||
-        std::memcmp(signature, expected, sizeof(expected)))
-        return false;
-    auto* operand = reinterpret_cast<void*>(kBootstrap + 1);
-    std::uint32_t previous = 0;
-    std::memcpy(&previous, operand, sizeof(previous));
-    const auto target = kBootstrap + 5 + previous;
-    if ((target >= kBootstrap - 15 && target <= kBootstrap + 5) ||
-        !device_route::Region(reinterpret_cast<const void*>(target), 1, true))
-        return false;
-    DWORD old = 0;
-    if (!VirtualProtect(operand, sizeof(std::uint32_t), PAGE_EXECUTE_READWRITE, &old))
-        return false;
     resetLayers = reset;
-    vertexManager = target;
-    const auto relative = reinterpret_cast<std::uintptr_t>(&BeforeVertexManager) - (kBootstrap + 5);
-    std::memcpy(operand, &relative, sizeof(std::uint32_t));
-    DWORD unused = 0;
-    VirtualProtect(operand, sizeof(std::uint32_t), old, &unused);
-    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(kBootstrap), 5);
+    pendingDevice = true;
     return true;
-}
-
-void RetryDevice(IDirect3DDevice9* device) noexcept
-{
-    // One retry on the creation thread before presentation claims overlapping slots.
-    if (!retryDevice || !device)
-        return;
-    retryDevice = false;
-    SAP_PACKET_STAGE("packet_device_retry");
-    PrepareDevice(device);
 }
 
 bool Recording() noexcept
 {
-    return runtime != nullptr;
+    return pendingDevice || (runtime && deviceTable);
 }
 
 bool Available(IDirect3DDevice9* device, device_route::Regions& memory) noexcept
 {
+    // Loading can replace the device table. Start only when an eligible
+    // render range actually needs observation, outside presentation.
+    if (pendingDevice && device)
+    {
+        pendingDevice = false;
+        SAP_PACKET_STAGE("packet_range_setup");
+        PrepareDevice(device);
+    }
     if (!runtime || !deviceTable)
     {
         SAP_EVENT(NoRecorder);
@@ -1365,18 +1328,61 @@ bool Available(IDirect3DDevice9* device, device_route::Regions& memory) noexcept
         return false;
     }
     auto* backend = runtime->Device();
-    const bool valid = runtime->Usable() && (deviceRoute.Intact(device, backend, memory) || deviceRoute.Resolve(device) == backend) &&
-        device_route::BackendTableIntact(backend, deviceTable, memory) &&
+    const bool sameDevice = runtime->Usable() &&
+        (deviceRoute.Intact(device, backend, memory) || deviceRoute.Resolve(device) == backend) &&
+        device_route::BackendTableIntact(backend, deviceTable, memory);
+    const bool needsBinding = sameDevice && deviceTable[Indexed] == original[Indexed] &&
+        device_route::OriginalDispatch(deviceTable, hooks, original);
+    if (needsBinding)
+    {
+        if (!deviceRoute.CallbacksIdle(memory))
+            return false;
+        if (assets::RestoreDeviceHooks(backend))
+        {
+            for (const auto& hook : hooks)
+                if (InterlockedCompareExchangePointer(deviceTable + hook.index, hook.replacement,
+                                                       original[hook.index]) != original[hook.index])
+                    break;
+            // The common validation below rejects and rolls back a partial bind.
+        }
+    }
+    const bool valid = sameDevice &&
         assets::DeviceHooksIntact(backend) && std::all_of(hooks.begin(), hooks.end(), [](const auto& hook) {
             return deviceTable[hook.index] == hook.replacement;
         });
     if (valid)
     {
+        if (needsBinding)
+            SAP_PACKET_STAGE("packet_dispatch_restored");
         if (deviceRoute.CallbacksIdle(memory))
             return true;
         SAP_EVENT(CallbacksBusy);
         return false;
     }
+#ifdef SAP_BENCHMARK
+    if (!runtime->Usable())
+        SAP_PACKET_STAGE("packet_runtime_failed");
+    else if (deviceRoute.Resolve(device) != backend)
+        SAP_PACKET_STAGE("packet_device_changed");
+    else if (!device_route::BackendTableIntact(backend, deviceTable, memory))
+        SAP_PACKET_STAGE("packet_table_changed");
+    else
+    {
+        if (!assets::DeviceHooksIntact(backend))
+            SAP_PACKET_STAGE("packet_resource_hook_changed");
+        if (!needsBinding)
+            SAP_PACKET_STAGE("packet_dispatch_not_original_or_writable");
+        unsigned restored = 0, changed = 0;
+        for (const auto& hook : hooks)
+        {
+            restored += deviceTable[hook.index] == original[hook.index];
+            changed += deviceTable[hook.index] != hook.replacement;
+        }
+        char reason[96]{};
+        std::snprintf(reason, sizeof(reason), "packet_slots_changed_%u_restored_%u", changed, restored);
+        sap_benchmark::BootMarker(reason);
+    }
+#endif
     SAP_EVENT(RouteLost);
     for (auto id : {features::Packets, features::Replay, features::Early})
         features::Set(id, features::Unavailable);

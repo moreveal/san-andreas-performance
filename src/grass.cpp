@@ -685,6 +685,10 @@ void Render(ValidateRenderCode validate) noexcept
 
 int __cdecl DrawTriangles(const void* plants, int count, void* models) noexcept
 {
+#ifdef SAP_BENCHMARK
+    if (plantCandidates && count > 0)
+        SAP_GRASS_STAGE("grass_triangles_present");
+#endif
     if (plantCandidates && *plantCandidates < kStartBatching && count > 0 && count <= 32)
         for (int i = 0; i < count; ++i)
             *plantCandidates += Read<unsigned short>(plants, i * 0x5C + 0x32);

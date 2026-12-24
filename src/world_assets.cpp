@@ -13,6 +13,7 @@
 #include <array>
 #include <cstring>
 #include <memory>
+#include <type_traits>
 
 #include <kthook/kthook.hpp>
 
@@ -674,6 +675,9 @@ using ReleaseIndexCall = ULONG(WINAPI*)(IDirect3DIndexBuffer9*);
 CreateVertexCall nativeCreateVertex = nullptr;
 CreateIndexCall nativeCreateIndex = nullptr;
 ReleaseVertexCall nativeReleaseVertex = nullptr;
+ReleaseVertexCall nativeReleaseDynamic = nullptr;
+LockBufferCall<IDirect3DVertexBuffer9> nativeLockDynamic = nullptr;
+UnlockBufferCall<IDirect3DVertexBuffer9> nativeUnlockDynamic = nullptr;
 ReleaseIndexCall nativeReleaseIndex = nullptr;
 
 HRESULT WINAPI CreateVertex(IDirect3DDevice9* device, UINT length, DWORD usage, DWORD fvf, D3DPOOL pool,
@@ -699,11 +703,12 @@ HRESULT WINAPI CreateIndex(IDirect3DDevice9* device, UINT length, DWORD usage, D
         mirror->Create(*buffer, length, pool == D3DPOOL_MANAGED);
     return status;
 }
+template <ReleaseVertexCall& Release>
 ULONG WINAPI ReleaseVertex(IDirect3DVertexBuffer9* buffer) noexcept
 {
     auto* mirror = capturedBuffers.load(std::memory_order_acquire);
     const auto lifetime = mirror ? mirror->Lifetime(buffer) : 0;
-    const auto references = nativeReleaseVertex(buffer);
+    const auto references = Release(buffer);
     if (!references && lifetime)
         mirror->Destroy(buffer, lifetime);
     return references;
@@ -718,9 +723,10 @@ ULONG WINAPI ReleaseIndex(IDirect3DIndexBuffer9* buffer) noexcept
     return references;
 }
 
-std::array<DeviceHook, 22> gpuHooks{};
+std::array<DeviceHook, 25> gpuHooks{};
 unsigned installedGpuHooks = 0;
 bool gpuInstalled = false;
+std::atomic<bool> missedBufferCreation{false};
 
 struct SurfaceOwner
 {
@@ -883,6 +889,31 @@ HRESULT WINAPI FillSurface(IDirect3DDevice9* device, IDirect3DSurface9* destinat
     return nativeFill(device, destination, rect, color);
 }
 
+// A buffer may have been allocated before the first eligible
+// range. Only actual writes establish coverage. Never lock it for readback.
+template <class Buffer>
+void ObserveFirstWrite(Buffer* buffer, world_buffer::Mirror& mirror) noexcept
+{
+    using Desc = std::conditional_t<std::is_same_v<Buffer, IDirect3DVertexBuffer9>,
+                                    D3DVERTEXBUFFER_DESC, D3DINDEXBUFFER_DESC>;
+    Desc desc{};
+    if (FAILED(buffer->GetDesc(&desc)))
+        return;
+    const bool dynamic = (desc.Usage & D3DUSAGE_DYNAMIC) != 0;
+    bool supported = desc.Pool == D3DPOOL_MANAGED && !dynamic;
+    if constexpr (std::is_same_v<Buffer, IDirect3DVertexBuffer9>)
+        supported |= desc.Pool == D3DPOOL_DEFAULT && dynamic && !desc.FVF;
+    if (!supported)
+        return;
+    IDirect3DDevice9* device = nullptr;
+    if (FAILED(buffer->GetDevice(&device)) || !device)
+        return;
+    const bool observed = device == observedDevice;
+    device->Release();
+    if (observed)
+        mirror.Create(buffer, desc.Size, !dynamic, dynamic);
+}
+
 template <class Buffer, unsigned Kind, LockBufferCall<Buffer>& Native>
 HRESULT WINAPI LockBuffer(Buffer* buffer, UINT offset, UINT size, void** data, DWORD flags) noexcept
 {
@@ -890,7 +921,17 @@ HRESULT WINAPI LockBuffer(Buffer* buffer, UINT offset, UINT size, void** data, D
     if (writing)
         tracker.Begin(buffer, Kind);
     auto* mirror = capturedBuffers.load(std::memory_order_acquire);
-    const auto capture = mirror ? mirror->BeginLock(buffer, offset, size, !writing, (flags & D3DLOCK_DISCARD) != 0) : 0;
+    auto capture = mirror ? mirror->BeginLock(buffer, offset, size, !writing, (flags & D3DLOCK_DISCARD) != 0) : 0;
+    // Avoid probing intentionally untracked uploads when creation has
+    // remained under observation. A dispatch rebuild can leave a gap
+    // before the next range has a chance to restore the creation slots.
+    if (mirror && !capture && writing && !presenting && !excludePacketOutput &&
+        (missedBufferCreation.load(std::memory_order_relaxed) ||
+         *gpuHooks[18].slot != gpuHooks[18].detour || *gpuHooks[19].slot != gpuHooks[19].detour))
+    {
+        ObserveFirstWrite(buffer, *mirror);
+        capture = mirror->BeginLock(buffer, offset, size, false, (flags & D3DLOCK_DISCARD) != 0);
+    }
     const auto result = Native(buffer, offset, size, data, flags);
     if (capture)
     {
@@ -958,11 +999,11 @@ bool EnsureDevice(IDirect3DDevice9* device, ResetObserver beforeReset, bool capt
         return false;
     const Com<IDirect3DTexture9> keepTexture(texture);
     IDirect3DVertexBuffer9* vertex = nullptr;
-    if (FAILED(device->CreateVertexBuffer(128, 0, 0, D3DPOOL_MANAGED, &vertex, nullptr)))
+    if (FAILED(device->CreateVertexBuffer(128, D3DUSAGE_WRITEONLY, 0, D3DPOOL_MANAGED, &vertex, nullptr)))
         return false;
     const Com<IDirect3DVertexBuffer9> keepVertex(vertex);
     IDirect3DIndexBuffer9* index = nullptr;
-    if (FAILED(device->CreateIndexBuffer(16, 0, D3DFMT_INDEX16, D3DPOOL_MANAGED, &index, nullptr)))
+    if (FAILED(device->CreateIndexBuffer(16, D3DUSAGE_WRITEONLY, D3DFMT_INDEX16, D3DPOOL_MANAGED, &index, nullptr)))
         return false;
     const Com<IDirect3DIndexBuffer9> keepIndex(index);
 
@@ -1004,6 +1045,13 @@ bool InstallDevice(IDirect3DDevice9* device, IDirect3DTexture9* sampleTexture, I
     auto* deviceTable = Methods(device);
     auto* tex = Methods(sampleTexture);
     auto* surface = Methods(sampleSurface);
+    // A mesh can mix a dynamic world stream with a managed colour stream.
+    // Probe both resource classes and share observers when the tables alias.
+    IDirect3DVertexBuffer9* dynamic = nullptr;
+    if (captureBuffers && FAILED(device->CreateVertexBuffer(128, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, 0,
+                                                            D3DPOOL_DEFAULT, &dynamic, nullptr)))
+        dynamic = nullptr;
+    const Com<IDirect3DVertexBuffer9> keepDynamic(dynamic);
     auto* vertex = Methods(sampleVertices);
     auto* index = Methods(sampleIndices);
     sampleSurface->Release();
@@ -1029,9 +1077,18 @@ bool InstallDevice(IDirect3DDevice9* device, IDirect3DTexture9* sampleTexture, I
         DeviceEntry(index, 12, nativeUnlockIndex, &UnlockBuffer<IDirect3DIndexBuffer9, IndexWrite, nativeUnlockIndex>),
         DeviceEntry(deviceTable, 26, nativeCreateVertex, &CreateVertex),
         DeviceEntry(deviceTable, 27, nativeCreateIndex, &CreateIndex),
-        DeviceEntry(vertex, 2, nativeReleaseVertex, &ReleaseVertex),
+        DeviceEntry(vertex, 2, nativeReleaseVertex, &ReleaseVertex<nativeReleaseVertex>),
         DeviceEntry(index, 2, nativeReleaseIndex, &ReleaseIndex)};
-    const unsigned hookCount = captureBuffers ? static_cast<unsigned>(gpuHooks.size()) : 18;
+    unsigned hookCount = captureBuffers ? 22 : 18;
+    if (dynamic && Methods(dynamic) != vertex)
+    {
+        auto** table = Methods(dynamic);
+        gpuHooks[hookCount++] = DeviceEntry(table, 11, nativeLockDynamic,
+            &LockBuffer<IDirect3DVertexBuffer9, VertexWrite, nativeLockDynamic>);
+        gpuHooks[hookCount++] = DeviceEntry(table, 12, nativeUnlockDynamic,
+            &UnlockBuffer<IDirect3DVertexBuffer9, VertexWrite, nativeUnlockDynamic>);
+        gpuHooks[hookCount++] = DeviceEntry(table, 2, nativeReleaseDynamic, &ReleaseVertex<nativeReleaseDynamic>);
+    }
     unsigned ready = 0;
     for (; ready < hookCount; ++ready)
     {
@@ -1078,6 +1135,48 @@ bool ChainsDeviceHook(void** slot, void* previous) noexcept
     return false;
 }
 
+bool RestoreDeviceHooks(IDirect3DDevice9* device) noexcept
+{
+    if (!gpuInstalled || device != observedDevice || Methods(device) + 16 != gpuHooks[0].slot)
+        return false;
+    // Device dispatch can be rebuilt between passes. Resource dispatch
+    // must remain continuously observed, including buffer releases.
+    const auto table = reinterpret_cast<std::uintptr_t>(Methods(device));
+    const auto deviceSlot = [table](const DeviceHook& hook) {
+        return reinterpret_cast<std::uintptr_t>(hook.slot) - table <
+               world_packets::device_route::kDeviceMethods * sizeof(void*);
+    };
+    for (unsigned i = 0; i < installedGpuHooks; ++i)
+    {
+        const auto& hook = gpuHooks[i];
+        if (*hook.slot != hook.detour && (!deviceSlot(hook) || *hook.slot != *hook.original))
+        {
+#ifdef SAP_BENCHMARK
+            const auto code = world_packets::device_route::Region(*hook.slot, 1, true);
+            const auto prior = world_packets::device_route::Region(*hook.original, 1, true);
+            char line[80]{};
+            sprintf_s(line, "packet_observer_conflict_%u_same_owner_%u", i, unsigned(code == prior));
+            sap_benchmark::BootMarker(line);
+#endif
+            return false;
+        }
+    }
+    if (*gpuHooks[18].slot != gpuHooks[18].detour || *gpuHooks[19].slot != gpuHooks[19].detour)
+        missedBufferCreation.store(true, std::memory_order_relaxed);
+    AcquireSRWLockExclusive(&tracker.lock);
+    for (auto& pass : tracker.passes)
+        ++pass.changes;
+    ReleaseSRWLockExclusive(&tracker.lock);
+    for (unsigned i = 0; i < installedGpuHooks; ++i)
+    {
+        const auto& hook = gpuHooks[i];
+        if (deviceSlot(hook) && *hook.slot != hook.detour &&
+            InterlockedCompareExchangePointer(hook.slot, hook.detour, *hook.original) != *hook.original)
+            return false;
+    }
+    return DeviceHooksIntact(device);
+}
+
 bool DeviceHooksIntact(IDirect3DDevice9* device) noexcept
 {
     return gpuInstalled && device == observedDevice && Methods(device) + 16 == gpuHooks[0].slot &&
@@ -1088,9 +1187,12 @@ bool DeviceHooksIntact(IDirect3DDevice9* device) noexcept
 bool CanWatch(IDirect3DTexture9* texture, IDirect3DVertexBuffer9* vertices, IDirect3DVertexBuffer9* secondStream,
               IDirect3DIndexBuffer9* indices) noexcept
 {
+    const auto watched = [](IDirect3DVertexBuffer9* buffer) {
+        auto** slot = Methods(buffer) + 11;
+        return slot == gpuHooks[14].slot || (installedGpuHooks == gpuHooks.size() && slot == gpuHooks[22].slot);
+    };
     return gpuInstalled && vertices && indices && (!texture || Methods(texture) + 19 == gpuHooks[7].slot) &&
-           Methods(vertices) + 11 == gpuHooks[14].slot &&
-           (!secondStream || Methods(secondStream) + 11 == gpuHooks[14].slot) &&
+           watched(vertices) && (!secondStream || watched(secondStream)) &&
            Methods(indices) + 11 == gpuHooks[16].slot;
 }
 } // namespace world_layer::assets
