@@ -1,6 +1,6 @@
 # Native D3D9 and optional DXVK
 
-Grass and packet replay use D3D9 capabilities, readable state, method ownership and the parent interface. Native tables can live on the heap. Grass checks shader limits, density, resource observers and render state. It reports use only after a successful batched draw. Packet setup checks palette limits, stride, texture stages and managed resources. Ordinary replay preserves callbacks and checks commands and buffer revisions. Early replay requires complete observation, matching initial state and intact callbacks. The recorder remains opt-in on both backends due to [previous losses](renderer-rc.md). Only the native windowed Present queue requires a system-specific patch contract and verified thread barriers.
+Grass and packet replay use D3D9 capabilities, readable state, and executable getters. Native tables can live on the heap. Grass checks shader limits, density, resource observers and render state. It reports use only after a successful batched draw. Packet setup checks palette limits, stride, texture stages and managed resources. Ordinary replay preserves callbacks and checks commands and buffer revisions. Early replay requires complete observation, matching initial state and intact callbacks. The recorder remains opt-in on both backends due to [previous losses](renderer-rc.md). Only the native windowed Present queue requires a system-specific patch contract and verified thread barriers.
 
 ## Reproduction
 
@@ -97,7 +97,7 @@ with recording requested. Replay and early replay remained blocked. Grass
 was installed with zero selected frames out of 1,020. The trace lacks
 the failed device check and plant counts, so it cannot isolate either veto.
 
-Device validation now checks parent method ownership independently of
+The initial fix checked parent method ownership independently of
 table storage. An unsuccessful packet bootstrap gets one retry before
 presentation binds on the creation thread. Pre-existing unobserved buffers
 remain ineligible. Packet recording remains private and opt-in.
@@ -106,6 +106,31 @@ Dense grass can initialize resource observers without a prior world cache
 hit. Actual buffer tables must still match. Presentation accepts a wrapped
 barrier only when the installed SAP observer still calls that exact barrier.
 Benchmark-only markers distinguish setup stages. The isolated Native device
-test covers copied parent tables, invalid methods, pixel equivalence, stream
+test covers copied tables, invalid methods, pixel equivalence, stream
 restoration and two resets. In-game activation, queue coexistence, DXVK,
 third-party wrappers and performance after these changes are unverified.
+
+### Short control at f3a45de
+
+Both private runs used the same camera digest, verified 2560x1440 render
+contract, 180 warmup frames and 1,020 measured frames. Both qualified as
+approximate gameplay. Functional checkpoints differed from capture, so
+these are diagnostic samples only. No visual comparison was performed.
+
+| Backend | FPS | Mean ms | 1% low FPS | Normal / early / grass used |
+|---|---:|---:|---:|---|
+| Native | 265.56 | 3.766 | 98.47 | no / no / no |
+| DXVK | 262.84 | 3.805 | 90.45 | no / no / no |
+
+Both recorded packet_device_contract_failed and packet_device_retry.
+This groups several checks and does not identify a single failed predicate.
+Grass reached candidate counting but never reached the 1,400 threshold.
+The old trace cannot distinguish zero plants from a sparse pass.
+
+After this control, replay checks executable getters and readable fill mode
+without querying the parent factory. Intercepted commands must still share
+the indexed draw owner. Grass can enter the adaptive trial at one full
+palette (32 candidates) and stay eligible at 16. Successful submission
+is still required for reuse. A new private marker distinguishes nonzero
+plant counts. The revised checks passed isolated Native device and selector
+tests. Activation and performance after these edits remain unmeasured.

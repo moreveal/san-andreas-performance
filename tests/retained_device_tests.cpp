@@ -127,14 +127,14 @@ int main()
     D3DCAPS9 caps{};
     REQUIRE(world_packets::device_route::SupportsReplayDevice(device, regions, caps));
     auto** slots = world_packets::device_route::Methods(device);
-    const auto* owner = regions.Find(slots[6], 1, true);
-    void* copied[17]{};
-    auto** factory = *reinterpret_cast<void***>(api);
-    for (unsigned i = 0; i < 17; ++i)
-        copied[i] = factory[i];
-    REQUIRE(world_packets::device_route::ParentMethodsValid(copied, regions, owner));
-    copied[14] = nullptr;
-    REQUIRE(!world_packets::device_route::ParentMethodsValid(copied, regions, owner));
+    void* copied[world_packets::device_route::kDeviceMethods]{};
+    for (unsigned i = 0; i < world_packets::device_route::kDeviceMethods; ++i)
+        copied[i] = slots[i];
+    copied[6] = nullptr; // GetDirect3D is not a replay dependency.
+    copied[7] = reinterpret_cast<void*>(&Render); // Check code location only, never invoke this slot.
+    REQUIRE(world_packets::device_route::ReplayGettersValid(copied, regions));
+    copied[58] = nullptr;
+    REQUIRE(!world_packets::device_route::ReplayGettersValid(copied, regions));
     for (bool lit : {false,true})
     {
         const auto control=Render(*device,Route::Native,lit);

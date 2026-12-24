@@ -1241,7 +1241,7 @@ void PrepareDevice(IDirect3DDevice9* gameDevice) noexcept
         SAP_PACKET_STAGE("packet_route_failed");
         return;
     }
-    const auto* backend = device_route::Region(table[6], 1, true);
+    const auto* backend = device_route::Region(table[Indexed], 1, true);
     device_route::Regions regions;
     D3DCAPS9 caps{};
     if (!backend || !device_route::SupportsReplayDevice(device, regions, caps))

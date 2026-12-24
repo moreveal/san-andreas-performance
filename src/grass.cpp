@@ -43,8 +43,9 @@ constexpr unsigned kFogRegister = kPaletteSize * kRegistersPerBlade;
 constexpr unsigned kShaderRegisters = kFogRegister + 1;
 constexpr unsigned kMaxVertices = 512;
 constexpr unsigned kMaxTriangles = 1024;
-constexpr unsigned kStartBatching = 1400;
-constexpr unsigned kKeepBatching = 1000;
+// Let the timed selector assess a full palette before excluding smaller scenes.
+constexpr unsigned kStartBatching = kPaletteSize;
+constexpr unsigned kKeepBatching = kPaletteSize / 2;
 constexpr DWORD kVertexFormat = D3DFVF_XYZB1 | D3DFVF_LASTBETA_UBYTE4 | D3DFVF_DIFFUSE | D3DFVF_TEX1;
 
 template <class T>
@@ -675,6 +676,10 @@ void Render(ValidateRenderCode validate) noexcept
     else
         Native<0x5DBAE0, void>();
     plantCandidates = nullptr;
+#ifdef SAP_BENCHMARK
+    if (candidates)
+        SAP_GRASS_STAGE("grass_plants_present");
+#endif
     dense = candidates >= (dense ? kKeepBatching : kStartBatching);
 }
 

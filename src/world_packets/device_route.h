@@ -79,39 +79,28 @@ inline void** Methods(IDirect3DDevice9* device, Regions* regions = nullptr) noex
     return read(table, kDeviceMethods * sizeof(void*)) ? table : nullptr;
 }
 
-// Parent tables may also be allocated per instance. Verify CheckDeviceType
-// and GetDeviceCaps by code address without depending on the table storage.
-inline bool ParentMethodsValid(void** table, Regions& regions, const void* owner) noexcept
+// These getters run through the existing chain. They may live in separate
+// modules. Only the command slots we actually intercept require common ownership.
+inline bool ReplayGettersValid(void** table, Regions& regions) noexcept
 {
-    return owner && regions.Find(table, 17 * sizeof(void*)) && regions.Find(table[9], 1, true) == owner &&
-           regions.Find(table[14], 1, true) == owner;
+    if (!table || !regions.Find(table, kDeviceMethods * sizeof(void*)))
+        return false;
+    for (unsigned slot : {7u, 9u, 58u}) // GetDeviceCaps, GetCreationParameters, GetRenderState
+        if (!regions.Find(table[slot], 1, true))
+            return false;
+    return true;
 }
 
-// Require a coherent D3D9 device and parent, including through forwarding wrappers.
-// Command and resource hook ownership is checked separately at installation.
 inline bool SupportsReplayDevice(IDirect3DDevice9* device, Regions& regions, D3DCAPS9& caps) noexcept
 {
-    auto** table = Methods(device, &regions);
-    if (!table)
+    if (!ReplayGettersValid(Methods(device, &regions), regions))
         return false;
-    // D3D9 may allocate a per-device table on the heap. Check the code owner.
-    const auto* owner = regions.Find(table[6], 1, true);
-    if (!owner)
-        return false;
-    for (unsigned slot : {7u, 9u})
-        if (regions.Find(table[slot], 1, true) != owner)
-            return false;
     D3DDEVICE_CREATION_PARAMETERS creation{};
-    if (FAILED(device->GetCreationParameters(&creation)) || (creation.BehaviorFlags & D3DCREATE_PUREDEVICE) ||
-        FAILED(device->GetDeviceCaps(&caps)) || !caps.MaxStreams || !caps.MaxPrimitiveCount ||
-        !(caps.DevCaps & D3DDEVCAPS_HWTRANSFORMANDLIGHT))
-        return false;
-    IDirect3D9* parent = nullptr;
-    if (FAILED(device->GetDirect3D(&parent)) || !parent)
-        return false;
-    const bool coherent = ParentMethodsValid(*reinterpret_cast<void***>(parent), regions, owner);
-    parent->Release();
-    return coherent;
+    DWORD fill = 0;
+    return SUCCEEDED(device->GetCreationParameters(&creation)) && !(creation.BehaviorFlags & D3DCREATE_PUREDEVICE) &&
+           SUCCEEDED(device->GetDeviceCaps(&caps)) && caps.MaxStreams && caps.MaxPrimitiveCount &&
+           (caps.DevCaps & D3DDEVCAPS_HWTRANSFORMANDLIGHT) &&
+           SUCCEEDED(device->GetRenderState(D3DRS_FILLMODE, &fill)) && fill >= D3DFILL_POINT && fill <= D3DFILL_SOLID;
 }
 
 bool KnownObjectRenderReplacement(std::uintptr_t address, Regions& regions) noexcept;
