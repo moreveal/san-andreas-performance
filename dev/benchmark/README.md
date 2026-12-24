@@ -5,17 +5,45 @@ The default public module contains none of the benchmark sources or dependencies
 The benchmark ASI is built under the private output directory and retains the
 normal ASI and INI names.
 
+## Fixture storage
+
+The staging commands historically copied selected game files to isolate writes
+and give each run a verifiable dependency inventory. This duplicated large
+archives across runs. Do not clone the game installation or stage another copy
+of its asset trees for each A/B variant or retry.
+
+Reuse a verified fixture for sequential work where supported. For new fixture
+implementations, share only explicitly allowlisted, read-only assets from one
+local asset store. Hard links share the same file contents and require the
+same volume. Directory junctions and symlinks expose their targets to writes,
+so keep their targets limited to verified read-only asset directories. Keep
+ASIs, INIs, scripts, saves, caches and logs private wherever a run can write
+them. Keep dependency hash checks and never use the live install as a writable
+target. If a link is unavailable, stop staging instead of falling back to a
+bulk copy.
+
+The existing staging CLI still copies files on a cold stage and rejects
+symlinks and junctions in its asset inventory. Use its supported transfer
+below where applicable. The cold-staging examples document the existing CLI
+interface. Running them as written duplicates assets, so skip those steps
+for routine iterations and use existing prepared fixtures.
+
+Finish comparison and retain any needed reports, recordings and recovery
+backups before removing a completed run's generated fixture. Verify that
+the target is inside the local benchmark output directory, that no process
+uses it and that it contains no reparse points before recursive removal.
+
 ## Fast sequential iterations
 
 Set `SAP_BENCH_RECYCLE` to the **name** of a completed sibling run before
 preparing a new full replay. This consumes the old fixture. Finish any
 `compare-replays` verification on it first. Its reports and measurements
 remain available, but you cannot launch or requalify it afterwards. Use
-separate donors or omit the option for A/B pairs that must coexist.
+separate existing donors for A/B pairs that must coexist.
 Only private copies of large audio, model and animation files are moved.
 Scripts, executables, configs and logs are never shared. Staging and launch
 still verify all dependency hashes. A changed asset fails verification.
-Clear the variable for a cold rebuild or after an interrupted transfer.
+After an interrupted transfer, inspect both fixtures before retrying.
 
 ## Short replay workflow
 
@@ -421,3 +449,9 @@ vertex. The tracker resets at observed entity boundaries. Unobserved calls,
 state changes, shader changes and resource mutations can still prevent a
 merge. These counters only screen for opportunities. They never authorize
 reordering, skipping native callbacks or submitting cached geometry.
+
+## Matched Native D3D9 and DXVK runs
+
+Use the [four-configuration protocol and limitations](native-d3d9.md).
+Version 1 and 2 replay traces remain readable for diagnosis. New comparisons require
+version 3 replay traces. Use the same private build throughout the matrix.
