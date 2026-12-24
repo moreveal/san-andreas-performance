@@ -4,6 +4,7 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <thread>
 
 namespace
 {
@@ -151,6 +152,103 @@ void TestDeviceReset()
     Check(!mirror.Lifetime(&managed), "Permanent teardown still clears everything");
 }
 
+void TestOverlayInvalidation()
+{
+    world_buffer::Mirror mirror;
+    unsigned value = 5, saved = 0;
+    mirror.Create(&value, sizeof(value));
+    const auto write = [&](const unsigned* mapped) {
+        auto id = mirror.BeginLock(&value, 0, sizeof(value), false, false);
+        mirror.CompleteLock(&value, id, true, mapped);
+        mirror.CompleteUnlock(&value, mirror.CopyBeforeUnlock(&value), true);
+    };
+    write(&value);
+    const auto old = mirror.Capture(&value, 0, sizeof(value));
+    write(nullptr);
+    Check(!mirror.Current(old.Identity()) && !mirror.Capture(&value, 0, sizeof(value)),
+          "Unmirrored overlay write must invalidate the old revision");
+    value = 6;
+    write(&value);
+    Check(old.Copy(0, &saved, sizeof(saved)) && saved == 5, "Invalidation mutated an outstanding snapshot");
+    Check(mirror.Capture(&value, 0, sizeof(value)).Copy(0, &saved, sizeof(saved)) && saved == value,
+          "A fresh world upload must be eligible after an overlay write");
+}
+
+void TestDynamicDiscard()
+{
+    world_buffer::Mirror mirror;
+    unsigned value = 7;
+    mirror.Create(&value, sizeof(value), false, true);
+    auto upload = [&](bool discard) {
+        const auto token = mirror.BeginLock(&value, 0, sizeof(value), false, discard);
+        mirror.CompleteLock(&value, token, true, &value);
+        mirror.CompleteUnlock(&value, mirror.CopyBeforeUnlock(&value), true);
+    };
+    upload(true);
+    const auto first = mirror.Identity(&value);
+    Check(first.buffer && mirror.Current(first), "Initial dynamic upload should be available");
+    upload(true);
+    upload(false);
+    Check(!mirror.Current(first) && !mirror.Identity(&value).buffer && !mirror.BytesHeld(),
+          "A repeatedly discarded buffer must not provide stale geometry");
+    mirror.Create(&value, sizeof(value), false, true);
+    upload(true);
+    Check(mirror.Identity(&value).buffer && !mirror.Current(first), "Stream exclusion leaked across lifetimes");
+    std::array<unsigned, 16385> large{};
+    mirror.Create(large.data(), sizeof(large), false, true);
+    auto token = mirror.BeginLock(large.data(), 0, 0, false, true);
+    mirror.CompleteLock(large.data(), token, true, large.data());
+    mirror.CompleteUnlock(large.data(), mirror.CopyBeforeUnlock(large.data()), true);
+    Check(!mirror.Identity(large.data()).buffer, "Unbounded discard readback");
+}
+
+void TestStreamingStress()
+{
+    constexpr unsigned budget = 4 * 4096;
+    world_buffer::Mirror mirror(budget);
+    std::array<unsigned, 2048> data{};
+    auto publish = [&](unsigned sequence) {
+        data.fill(sequence);
+        auto token = mirror.BeginLock(data.data(), 0, sizeof(data), false, true);
+        mirror.CompleteLock(data.data(), token, true, data.data());
+        auto unlocked = mirror.CopyBeforeUnlock(data.data());
+        mirror.CompleteUnlock(data.data(), unlocked, true);
+    };
+    auto lifetime = mirror.Create(data.data(), sizeof(data));
+    publish(1);
+    std::atomic<bool> ready{false}, done{false};
+    std::thread reader([&] {
+        do
+        {
+            auto snapshot = mirror.Capture(data.data(), 4092, 8);
+            if (!snapshot) continue;
+            ready.store(true);
+            std::this_thread::yield();
+            unsigned pair[2]{};
+            Check(snapshot.Copy(0, pair, sizeof(pair)) && pair[0] == pair[1], "Torn cross-page snapshot");
+        } while (!done.load());
+    });
+    while (!ready.load()) std::this_thread::yield();
+    for (unsigned i = 2; i <= 10000; ++i)
+    {
+        const auto old = mirror.Identity(data.data());
+        if (i % 23 == 0)
+        {
+            mirror.DeviceReset();
+            auto next = mirror.Create(data.data(), sizeof(data));
+            mirror.Destroy(data.data(), lifetime);
+            Check(next && next != lifetime && mirror.Lifetime(data.data()) == next, "Late destruction hit new buffer");
+            lifetime = next;
+        }
+        publish(i);
+        Check(!mirror.Current(old) && mirror.BytesHeld() <= budget, "Stale packet or exceeded page budget");
+    }
+    done.store(true);
+    reader.join();
+    mirror.Reset();
+    Check(!mirror.BytesHeld(), "Leaked pages after stream teardown");
+}
+
 void TestNoisyFrames()
 {
     for (unsigned scenario = 0; scenario < 3; ++scenario)
@@ -239,6 +337,9 @@ int main()
     TestEarlyReplayState();
     TestNoisyFrames();
     TestDeviceReset();
+    TestOverlayInvalidation();
+    TestDynamicDiscard();
+    TestStreamingStress();
     TestDecode<std::uint16_t>(D3DFMT_INDEX16);
     TestDecode<std::uint32_t>(D3DFMT_INDEX32);
 }

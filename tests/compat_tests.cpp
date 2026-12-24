@@ -15,6 +15,26 @@ int main()
     for (unsigned i=0; i<sizeof(entry); ++i)
         expected = (expected ^ (i<5 ? prefix[i] : entry[i])) * 1099511628211ull;
     if (PriorJump(entry, sizeof(entry), prefix, expected) != reinterpret_cast<std::uintptr_t>(entry)+37) return 5;
+    for (unsigned byte = 5; byte < sizeof(entry); ++byte)
+    {
+        const auto saved = entry[byte];
+        for (unsigned value = 0; value < 256; ++value)
+        {
+            entry[byte] = static_cast<std::uint8_t>(value);
+            if (bool(PriorJump(entry, sizeof(entry), prefix, expected)) != (value == saved)) return 9;
+        }
+        entry[byte] = saved;
+    }
+    for (int delta = -4096; delta <= 4096; ++delta)
+    {
+        std::memcpy(entry + 1, &delta, sizeof(delta));
+        const auto offset = delta + 5;
+        const auto target = offset >= 0 && unsigned(offset) < sizeof(entry)
+                                ? 0 : reinterpret_cast<std::uintptr_t>(entry) + offset;
+        if (PriorJump(entry, sizeof(entry), prefix, expected) != target) return 10;
+    }
+    entry[1] = 0x20;
+    entry[2] = entry[3] = entry[4] = 0;
     entry[5] ^= 1;
     if (PriorJump(entry, sizeof(entry), prefix, expected)) return 6;
     entry[5] ^= 1;
