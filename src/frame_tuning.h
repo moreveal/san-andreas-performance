@@ -27,6 +27,7 @@ enum class Source { Immediate, Layer, Packet, Grass };
 class Selector
 {
     static constexpr unsigned passes = static_cast<unsigned>(Pass::Count);
+    static constexpr double retryMissingMs = 5000;
     static constexpr unsigned warmup = 12, samples = 32;
     struct Choice
     {
@@ -51,6 +52,50 @@ class Selector
         return choices_[tier_][static_cast<unsigned>(pass)].enabled;
     }
 
+    // A cold recorder cannot recover writes made before it attached.
+    // Bound the initial streaming window across density changes. A real hit
+    // or a measured decision ends it immediately.
+    void AwaitPacketData() noexcept
+    {
+        if (packetWarmupEnd_ < 0 && active_ != passes && source_ == Source::Packet)
+        {
+            // Keep the mirror until the first affected pass can actually
+            // retry. Bound this even if that pass disappears during streaming.
+            packetWarmupEnd_ = clock_ + 2 * retryMissingMs;
+            coldPass_ = active_;
+        }
+    }
+
+    // Keep observers throughout the whole warmup and candidate pair.
+    // No earlier decision or vanished pass should reserve a device slot.
+    bool PacketsIdle() const noexcept
+    {
+        if (clock_ < packetWarmupEnd_)
+            return false;
+        for (unsigned p = 0; p < passes; ++p)
+        {
+            if (!(packetPasses_ & lastSeen_ & (1u << p)))
+                continue;
+            if (active_ == p || Enabled(p) || choices_[tier_][p].retryAt <= clock_)
+                return false;
+        }
+        return true;
+    }
+
+    bool Keeping(Pass pass) const noexcept
+    {
+        const auto p = static_cast<unsigned>(pass);
+        if (p == active_)
+            return phase_ == 1 || phase_ == 2;
+        return (lastSeen_ & (1u << p)) && Enabled(p);
+    }
+
+    bool MayProbe(Pass pass) const noexcept
+    {
+        const auto p = static_cast<unsigned>(pass);
+        return active_ == p || Enabled(p) || choices_[tier_][p].retryAt <= clock_;
+    }
+
     void Pause() noexcept
     {
         seen_ = 0;
@@ -59,6 +104,8 @@ class Selector
 
     void Reused(Pass pass, Source source) noexcept
     {
+        if (source == Source::Packet)
+            packetWarmupEnd_ = 0;
         if (active_ == static_cast<unsigned>(pass) && source_ == source)
             reused_ = true;
     }
@@ -67,6 +114,8 @@ class Selector
     {
         const auto p = static_cast<unsigned>(pass);
         seen_ |= 1u << p;
+        if (source == Source::Packet)
+            packetPasses_ |= 1u << p;
         const auto parent = Parent(p);
         if (p != parent && active_ == parent)
             return false;
@@ -75,18 +124,12 @@ class Selector
             source_ = source;
             return phase_ == 1 || phase_ == 2;
         }
-        const auto& current = choices_[tier_][p];
-        if (current.measured)
-            return current.enabled;
-        // A density boundary should not switch off a path that paid off in
-        // the neighboring tier while the new tier waits for its own trial.
-        return current.enabled || (tier_ > 0 && choices_[tier_ - 1][p].measured && choices_[tier_ - 1][p].enabled) ||
-               (tier_ + 1 < choices_.size() && choices_[tier_ + 1][p].measured && choices_[tier_ + 1][p].enabled);
+        return Enabled(p);
     }
 
     void FinishFrame(double ms, unsigned entities) noexcept
     {
-        const auto seen = seen_;
+        const auto seen = lastSeen_ = seen_;
         seen_ = 0;
         const auto lower = tier_ == 0 ? 176u : 144u;
         const auto upper = tier_ < 2 ? 512u : 448u;
@@ -136,6 +179,17 @@ class Selector
     }
 
   private:
+    bool Enabled(unsigned p) const noexcept
+    {
+        const auto& current = choices_[tier_][p];
+        if (current.measured)
+            return current.enabled;
+        // A density boundary should not switch off a path that paid off in
+        // the neighboring tier while the new tier waits for its own trial.
+        return current.enabled || (tier_ > 0 && choices_[tier_ - 1][p].measured && choices_[tier_ - 1][p].enabled) ||
+               (tier_ + 1 < choices_.size() && choices_[tier_ + 1][p].measured && choices_[tier_ + 1][p].enabled);
+    }
+
     static unsigned Parent(unsigned pass) noexcept
     {
         switch (static_cast<Pass>(pass))
@@ -158,6 +212,8 @@ class Selector
         // A 20 FPS machine takes longer to collect the same number of frames.
         // Scale the repeat interval so calibration stays a small part of play.
         const double cooldown = (std::max)(60000.0, (clock_ - startedAt_) * 80);
+        if (source_ == Source::Packet)
+            packetWarmupEnd_ = 0;
         choices_[tier_][active_] = {clock_ + cooldown, enabled, true};
         active_ = passes;
     }
@@ -177,7 +233,13 @@ class Selector
             if (++waiting_ >= 36)
             {
                 // Ineligible scene, not a measured loss. Let other passes run.
-                choices_[tier_][active_].retryAt = clock_ + 5000;
+                choices_[tier_][active_].retryAt = clock_ + retryMissingMs;
+                if (active_ == coldPass_ && source_ == Source::Packet)
+                {
+                    if (firstColdRetry_)
+                        packetWarmupEnd_ = 0;
+                    firstColdRetry_ = true;
+                }
                 active_ = passes;
             }
             return;
@@ -218,11 +280,13 @@ class Selector
     std::array<std::array<Choice, passes>, 3> choices_{};
     std::array<double, samples> times_{};
     std::array<Block, 4> blocks_{};
-    double clock_ = 0, startedAt_ = 0;
+    unsigned packetPasses_ = 0, coldPass_ = passes;
+    unsigned lastSeen_ = 0;
+    double clock_ = 0, startedAt_ = 0, packetWarmupEnd_ = -1;
     unsigned tier_ = 0, active_ = passes, next_ = 0, seen_ = 0, initialCount_ = 0;
     unsigned phase_ = 0, step_ = 0, waiting_ = 0;
     Source source_ = Source::Immediate;
-    bool reused_ = false;
+    bool reused_ = false, firstColdRetry_ = false;
 };
 
 #ifdef SAP_BENCHMARK
@@ -231,5 +295,9 @@ inline unsigned probePhase = 0;
 #endif
 bool Use(Pass pass, Source source = Source::Immediate) noexcept;
 void Reused(Pass pass, Source source) noexcept;
+void AwaitPacketData() noexcept;
+bool PacketsIdle() noexcept;
+bool Keeping(Pass pass) noexcept;
+bool MayProbe(Pass pass) noexcept;
 void BeginFrame() noexcept;
 } // namespace frame_tuning

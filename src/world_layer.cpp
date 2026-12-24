@@ -1046,6 +1046,7 @@ class Renderer
 
     void Reset() noexcept
     {
+        observed_ = false;
         retryInitAt_ = 0;
         retryFrames_ = 0;
         savedCount_ = 0;
@@ -1622,7 +1623,7 @@ unsigned __cdecl RenderVisible(unsigned index, const void* loopFrame, const void
             return index;
         static ViewGate gate;
         const bool recording = world_packets::Recording();
-        if (!recording && !gate.Ready())
+        if (!recording && (!frame_tuning::MayProbe(frame_tuning::Pass::World) || !gate.Ready()))
             return index;
         const auto source = recording ? frame_tuning::Source::Packet : frame_tuning::Source::Layer;
         const bool packets = frame_tuning::Use(frame_tuning::Pass::World, source);
@@ -1714,7 +1715,7 @@ bool __cdecl RenderLods() noexcept
         return false;
     static ViewGate gate;
     const bool recording = world_packets::Recording();
-    if (!recording && !gate.Ready())
+    if (!recording && (!frame_tuning::MayProbe(frame_tuning::Pass::Lod) || !gate.Ready()))
         return false;
     const auto source = recording ? frame_tuning::Source::Packet : frame_tuning::Source::Layer;
     const bool packets = frame_tuning::Use(frame_tuning::Pass::Lod, source);
@@ -1992,6 +1993,28 @@ bool EnsureLayerObservers(IDirect3DDevice9* device) noexcept
 
 void ServiceFrame() noexcept
 {
+#ifdef SAP_PROFILE
+    if (world_packets::Bound() && (frame_tuning::PacketsIdle() || !performance::IsEnabled()))
+    {
+        const bool grassActive = performance::IsEnabled() && frame_tuning::Keeping(frame_tuning::Pass::Grass);
+        if (world_packets::Retire(Game<IDirect3DDevice9*>(0xC97C28), grassActive))
+        {
+            ResetLayers(nullptr);
+            if (!grassActive)
+                grass::ReleaseCache();
+        }
+    }
+#endif
+    // Shared resource observers can leave once the final cache user stops.
+    if (!world_packets::Bound() && assets::ObservingDevice() &&
+        (!performance::IsEnabled() ||
+         (!frame_tuning::Keeping(frame_tuning::Pass::Grass) &&
+          !frame_tuning::Keeping(frame_tuning::Pass::World) && !frame_tuning::Keeping(frame_tuning::Pass::Lod))) &&
+        assets::ReleaseDeviceHooks(Game<IDirect3DDevice9*>(0xC97C28), false))
+    {
+        ResetLayers(nullptr);
+        grass::ReleaseCache();
+    }
     static ULONGLONG inactiveSince = 0;
     static bool released = false;
     if (performance::IsEnabled() && performance::InForeground() && performance::HasCacheHeadroom())

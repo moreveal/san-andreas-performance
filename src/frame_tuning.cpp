@@ -59,6 +59,30 @@ void BeginFrame() noexcept
     previous = now;
 }
 
+void AwaitPacketData() noexcept
+{
+    selection.AwaitPacketData();
+}
+
+bool PacketsIdle() noexcept
+{
+#ifdef SAP_BENCHMARK
+    if (probePackets)
+        return false;
+#endif
+    return sampling && selection.PacketsIdle();
+}
+
+bool MayProbe(Pass pass) noexcept
+{
+    return !sampling || selection.MayProbe(pass);
+}
+
+bool Keeping(Pass pass) noexcept
+{
+    return selection.Keeping(pass);
+}
+
 void Reused(Pass pass, Source source) noexcept
 {
     if (sampling)

@@ -11,6 +11,8 @@ using ReadReplayInputs = bool (*)(const void* const*, unsigned, world_layer::ass
 #ifdef SAP_PROFILE
 bool Install(HMODULE module, world_layer::assets::ResetObserver resetLayers) noexcept;
 bool Recording() noexcept;
+bool Bound() noexcept;
+bool Retire(IDirect3DDevice9* device, bool shared) noexcept;
 bool Available(IDirect3DDevice9* device, device_route::Regions& memory) noexcept;
 void BeginFrame(unsigned frame) noexcept;
 void ReleaseCache() noexcept;
@@ -22,6 +24,7 @@ void EndRange() noexcept;
 // Public builds never install a command observer or allocate a replay cache.
 inline bool Install(HMODULE, world_layer::assets::ResetObserver) noexcept { return false; }
 inline bool Recording() noexcept { return false; }
+inline bool Bound() noexcept { return false; }
 inline bool Available(IDirect3DDevice9*, device_route::Regions&) noexcept { return false; }
 inline void BeginFrame(unsigned) noexcept {}
 inline void ReleaseCache() noexcept {}

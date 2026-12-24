@@ -639,7 +639,8 @@ bool NativeRenderState(IDirect3DDevice9& device) noexcept
 void Render(ValidateRenderCode validate) noexcept
 {
     SAP_TIME(Grass);
-    if (!performance::IsEnabled() || plantCandidates || Game<unsigned char>(0xB6F998))
+    if (!performance::IsEnabled() || plantCandidates || Game<unsigned char>(0xB6F998) ||
+        !frame_tuning::MayProbe(frame_tuning::Pass::Grass))
     {
         Native<0x5DBAE0, void>();
         return;

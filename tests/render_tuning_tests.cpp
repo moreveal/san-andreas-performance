@@ -159,6 +159,50 @@ void TestCacheWarmup()
     }
 }
 
+void TestPacketRetirement()
+{
+    Selector cold;
+    Check(cold.PacketsIdle(), "No observers before the first packet trial");
+    unsigned attempts = 0;
+    for (unsigned frame = 0; frame < 300; ++frame)
+    {
+        attempts += cold.Use(Pass::World, Source::Packet);
+        attempts += cold.Use(Pass::Lod, Source::Packet);
+        cold.FinishFrame(5, 600);
+        if (attempts % 36)
+            Check(!cold.PacketsIdle(), "Keep the recorder through both warmups");
+    }
+    Check(attempts == 72 && cold.PacketsIdle(), "Retire after all missing reuse trials");
+    Check(!cold.MayProbe(Pass::Lod), "Inactive cooldown skips setup");
+    cold.Use(Pass::Lod, Source::Packet);
+    cold.FinishFrame(5, 200);
+    Check(!cold.PacketsIdle(), "Reconsider after a density change");
+
+    Selector streaming;
+    for (unsigned frame = 0; frame < 1000; ++frame)
+    {
+        if (streaming.Use(Pass::World, Source::Packet))
+            streaming.AwaitPacketData();
+        streaming.FinishFrame(10, 600);
+        if (frame == 100)
+            Check(!streaming.PacketsIdle(), "Incomplete capture receives one bounded streaming window");
+    }
+    Check(streaming.PacketsIdle(), "A cold recorder cannot renew its own deadline");
+
+    Selector mixed;
+    for (unsigned frame = 0; frame < 450; ++frame)
+    {
+        const auto world = mixed.Use(Pass::World, Source::Packet);
+        const auto lod = mixed.Use(Pass::Lod, Source::Packet);
+        if (world) mixed.Reused(Pass::World, Source::Packet);
+        if (lod) mixed.Reused(Pass::Lod, Source::Packet);
+        mixed.FinishFrame(10 - 4 * world + 8 * lod, 600);
+        if (mixed.Stable(Pass::World))
+            Check(!mixed.PacketsIdle(), "One profitable path keeps shared observation alive");
+    }
+    Check(mixed.Stable(Pass::World) && !mixed.Stable(Pass::Lod), "Independent packet decisions");
+}
+
 void TestDependentTuning()
 {
     Selector choice;
@@ -450,6 +494,7 @@ int main()
     TestGainMeter();
     TestSplitDecisions();
     TestCacheWarmup();
+    TestPacketRetirement();
     TestDependentTuning();
     TestEarlyReplayState();
     TestNoisyFrames();

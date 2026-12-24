@@ -251,3 +251,9 @@ remained external. No new visual or live UI validation was performed.
 Before reconsidering a public default, test whether releasing observation
 after rejected trials and restoring presentation eligibility can recover
 the inactive cost. Verify a repeatable net gain in additional scenes.
+
+## Releasing idle observers
+
+The profiling-only packet recorder releases command and resource observers at a safe frame boundary when its trial ends without a win. An incomplete first capture can retry within ten seconds of selector time. Shared observers stay installed while another active consumer needs them. Lightweight eligibility checks remain.
+
+Control runs showed normal packet playback followed by retirement on both backends. Native also resumed queued Present after retirement. In the final series only one Native pair passed workload checks. With recording off vs enabled it measured 261.68 vs 257.53 FPS, 3.821 vs 3.883 ms per frame and 95.46 vs 94.15 FPS for the 1% low. That pair had no playback. Visible workload differences invalidated the remaining Native pairs and all DXVK pairs. No repeatable gain was established, so packet recording remains excluded from public builds. Visual equivalence and third-party graphics chains were not verified in this series.

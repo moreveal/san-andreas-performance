@@ -8,6 +8,7 @@
 #endif
 #include "profile.h"
 #include "world_packets.h"
+#include "presentation.h"
 #include "performance_mode.h"
 #include "world_packets/early_replay.h"
 #include "settings.h"
@@ -543,6 +544,7 @@ class Cache
             job->commands.assign(commands, commands + count);
             if (!job->geometry.Freeze(job->initial.bindings, job->commands))
             {
+                frame_tuning::AwaitPacketData();
                 SAP_PACKET_STAGE("packet_freeze_rejected");
                 MarkFailed(*active_);
                 return;
@@ -563,6 +565,17 @@ class Cache
         {
             MarkFailed(*active_);
         }
+    }
+
+    void Retire() noexcept
+    {
+        Clear();
+        {
+            std::lock_guard held(lock_);
+            pending_.reset();
+            discardGeometry_ = true;
+        }
+        ready_.notify_one();
     }
 
     void Clear() noexcept
@@ -621,7 +634,14 @@ class Cache
             std::shared_ptr<Job> job;
             {
                 std::unique_lock held(lock_);
-                ready_.wait(held, [this] { return bool(pending_); });
+                ready_.wait(held, [this] { return discardGeometry_ || pending_; });
+                if (discardGeometry_)
+                {
+                    geometry_ = {};
+                    discardGeometry_ = false;
+                    if (!pending_)
+                        continue;
+                }
                 job = std::move(pending_);
                 busy_ = true;
             }
@@ -666,7 +686,7 @@ class Cache
     Entry* active_ = nullptr;
     unsigned frame_ = ~0u;
     std::uint64_t clock_ = 0;
-    bool canUpload_ = false, busy_ = false;
+    bool canUpload_ = false, busy_ = false, discardGeometry_ = false;
     std::mutex lock_;
     std::condition_variable ready_;
     std::shared_ptr<Job> pending_;
@@ -713,6 +733,11 @@ class Recorder
     {
         ReleaseCache();
         usable_ = false;
+    }
+    void Retire() noexcept
+    {
+        Interrupt();
+        cache_.Retire();
     }
     void ReleaseCache() noexcept
     {
@@ -1240,8 +1265,6 @@ void ResetDevice(void*) noexcept
 
 void PrepareDevice(IDirect3DDevice9* gameDevice) noexcept
 {
-    if (runtime)
-        return;
     features::Set(features::Packets, features::Unavailable);
     auto* device = deviceRoute.Resolve(gameDevice);
     auto** table = device_route::Methods(device);
@@ -1263,8 +1286,12 @@ void PrepareDevice(IDirect3DDevice9* gameDevice) noexcept
         SAP_PACKET_STAGE("packet_caps_failed");
         return;
     }
-    auto pending = std::unique_ptr<Recorder>(new (std::nothrow) Recorder(device));
-    if (!pending || !InstallDeviceCommands(device, backend))
+    if (runtime && runtime->Device() != device)
+        return;
+    std::unique_ptr<Recorder> pending;
+    if (!runtime)
+        pending.reset(new (std::nothrow) Recorder(device));
+    if ((!runtime && !pending) || !presentation::YieldToRecorder(table) || !InstallDeviceCommands(device, backend))
     {
         SAP_PACKET_STAGE("packet_commands_failed");
         return;
@@ -1276,7 +1303,8 @@ void PrepareDevice(IDirect3DDevice9* gameDevice) noexcept
         return;
     }
     // The plugin is pinned. The worker and recorder have process lifetime.
-    runtime = pending.release();
+    if (pending)
+        runtime = pending.release();
     features::Set(features::Replay, features::Waiting);
     features::Set(features::Early, assets::FullObservation() ? features::Waiting : features::Blocked);
     features::Set(features::Packets);
@@ -1307,12 +1335,53 @@ bool Recording() noexcept
     return pendingDevice || (runtime && deviceTable);
 }
 
+bool Bound() noexcept
+{
+    return deviceTable != nullptr;
+}
+
+bool Retire(IDirect3DDevice9* device, bool shared) noexcept
+{
+    if (!runtime || !deviceTable || recorder || !device)
+        return false;
+    device_route::Regions memory;
+    auto* backend = runtime->Device();
+    if (!deviceRoute.Intact(device, backend, memory) || !deviceRoute.CallbacksIdle(memory) ||
+        !device_route::BackendTableIntact(backend, deviceTable, memory))
+        return false;
+
+    // Keep only the selector and an asleep worker. The next trial must
+    // start with fresh lifetimes and acquire the device from presentation.
+    if (!assets::ReleaseDeviceHooks(backend, shared))
+    {
+        SAP_PACKET_STAGE("packet_detach_deferred");
+        return false;
+    }
+    RemoveDeviceCommands();
+    runtime->Retire();
+    pendingDevice = true;
+    features::Set(features::Packets, features::Disabled);
+    features::Set(features::Replay, features::Disabled);
+    features::Set(features::Alpha, features::Disabled);
+#ifdef SAP_BENCHMARK
+    char line[80]{};
+    sprintf_s(line, "packet_recorder_retired_frame_%u", *reinterpret_cast<unsigned*>(0xB7CB4C));
+    sap_benchmark::BootMarker(line);
+#endif
+    return true;
+}
+
 bool Available(IDirect3DDevice9* device, device_route::Regions& memory) noexcept
 {
     // Loading can replace the device table. Start only when an eligible
     // render range actually needs observation, outside presentation.
     if (pendingDevice && device)
     {
+#ifdef SAP_BENCHMARK
+        char line[80]{};
+        sprintf_s(line, "packet_recorder_start_frame_%u", *reinterpret_cast<unsigned*>(0xB7CB4C));
+        sap_benchmark::BootMarker(line);
+#endif
         pendingDevice = false;
         SAP_PACKET_STAGE("packet_range_setup");
         PrepareDevice(device);

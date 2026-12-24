@@ -666,8 +666,8 @@ void __cdecl ServiceFrame() noexcept
         StartAudioRuntime(audioModule);
         audioModule = nullptr;
     }
-    world_layer::ServiceFrame();
     frame_tuning::BeginFrame();
+    world_layer::ServiceFrame();
     static const bool shadowSlotsInitialized = [] {
         stencil::InstallStaticShadowSlots();
         return true;

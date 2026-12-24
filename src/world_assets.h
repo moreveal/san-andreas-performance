@@ -56,6 +56,8 @@ bool InstallDevice(IDirect3DDevice9* device, IDirect3DTexture9* sampleTexture, I
                    bool captureBuffers = false) noexcept;
 bool ResetReady() noexcept;
 bool ChainsDeviceHook(void** slot, void* previous) noexcept;
+bool ObservingDevice() noexcept;
+bool ReleaseDeviceHooks(IDirect3DDevice9* device, bool shared) noexcept;
 bool RestoreDeviceHooks(IDirect3DDevice9* device) noexcept;
 bool DeviceHooksIntact(IDirect3DDevice9* device) noexcept;
 bool CanWatch(IDirect3DTexture9* texture, IDirect3DVertexBuffer9* vertices, IDirect3DVertexBuffer9* secondStream,

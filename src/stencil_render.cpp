@@ -245,7 +245,9 @@ bool DrawPackedVolumes(IDirect3DDevice9& device, const ShadowObject* scene, unsi
 bool __cdecl RenderSinglePass(const std::uint32_t* color) noexcept
 {
     SAP_TIME(Stencil);
-    if (!performance::IsEnabled())
+    if (!performance::IsEnabled() ||
+        (!frame_tuning::MayProbe(frame_tuning::Pass::Stencil) &&
+         (!packedVolumeFastPath || !frame_tuning::MayProbe(frame_tuning::Pass::StencilPacked))))
         return false;
 
     using FlushStates = void(__cdecl*)();

@@ -37,7 +37,8 @@ enum WriteKind : unsigned
     Geometry = 1,
     Raster = 2,
     Palette = 4,
-    Conversion = 8
+    Conversion = 8,
+    FirstGpuWrite = 32
 };
 
 struct ResourceWatch
@@ -154,7 +155,7 @@ struct Tracker
             else
                 ++i;
         }
-        if (changed)
+        if (changed || kind >= FirstGpuWrite)
             MarkChanged(resource);
         ReleaseSRWLockExclusive(&lock);
     }
@@ -592,7 +593,7 @@ namespace
 {
 enum GpuChange : unsigned
 {
-    GpuUpload = 32,
+    GpuUpload = FirstGpuWrite,
     SurfaceWrite,
     SurfaceDc,
     VertexWrite,
@@ -1133,6 +1134,73 @@ bool ChainsDeviceHook(void** slot, void* previous) noexcept
             return *slot == hook.detour && *hook.original == previous;
     }
     return false;
+}
+
+bool ObservingDevice() noexcept
+{
+    return gpuInstalled;
+}
+
+bool ReleaseDeviceHooks(IDirect3DDevice9* device, bool shared) noexcept
+{
+    if (!gpuInstalled || observedDevice != device || Methods(device) + 16 != gpuHooks[0].slot || !ResetReady())
+        return false;
+    const unsigned keep = shared ? 18 : 0;
+    // Do not unlink an observer nested under someone else's handler.
+    for (unsigned i = keep; i < installedGpuHooks; ++i)
+    {
+        const auto& hook = gpuHooks[i];
+        if (*hook.slot != hook.detour && *hook.slot != *hook.original)
+        {
+#ifdef SAP_BENCHMARK
+            static const bool noted = [i] {
+                char line[64]{};
+                sprintf_s(line, "packet_release_foreign_slot_%u", i);
+                sap_benchmark::BootMarker(line);
+                return true;
+            }();
+            (void)noted;
+#endif
+            return false;
+        }
+    }
+    StopBufferCapture();
+    missedBufferCreation.store(false, std::memory_order_relaxed);
+    for (unsigned i = installedGpuHooks; i > keep; --i)
+    {
+        const auto& hook = gpuHooks[i - 1];
+        if (*hook.slot == *hook.original)
+            continue;
+        DWORD previous{}, unused{};
+        if (!VirtualProtect(hook.slot, sizeof(void*), PAGE_READWRITE, &previous))
+            return false;
+        const auto prior = InterlockedCompareExchangePointer(hook.slot, *hook.original, hook.detour);
+        VirtualProtect(hook.slot, sizeof(void*), previous, &unused);
+        if (prior != hook.detour && prior != *hook.original)
+            return false;
+    }
+    if (!shared)
+    {
+        // Discard the whole GPU observation epoch, including locks which
+        // outlive the pass. Never unlock a game resource on its behalf.
+        // RW observations are independent and continue across this gap.
+        AcquireSRWLockExclusive(&tracker.lock);
+        for (auto& pass : tracker.passes)
+        {
+            pass.armed = false;
+            ++pass.changes;
+        }
+        auto end = tracker.writes.begin() + tracker.writeCount;
+        const auto kept = std::remove_if(tracker.writes.begin(), end,
+                                         [](const auto& write) { return write.kind >= GpuUpload; });
+        tracker.writeCount = static_cast<unsigned>(kept - tracker.writes.begin());
+        ReleaseSRWLockExclusive(&tracker.lock);
+    }
+    installedGpuHooks = keep;
+    gpuInstalled = shared;
+    if (!shared)
+        observedDevice = nullptr;
+    return true;
 }
 
 bool RestoreDeviceHooks(IDirect3DDevice9* device) noexcept

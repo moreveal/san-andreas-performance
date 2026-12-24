@@ -180,6 +180,10 @@ HRESULT WINAPI Present(IDirect3DDevice9* device, const RECT* source, const RECT*
         queue.pending = false;
         return queue.native(device, source, destination, window, dirty);
     }
+#ifdef SAP_BENCHMARK
+    if (features::Get(features::Present) != features::Used)
+        sap_benchmark::BootMarker("present_queued");
+#endif
     features::UsedOnce(features::Present);
     return D3D_OK;
 }
@@ -427,7 +431,7 @@ BOOL ShowRaster(const ShowHook& hook, void* raster, int display, char flags) noe
     // The opt-in recorder owns Present and three of the queue barriers.
     // Never let both installers compete for a repopulated device table.
 #ifdef SAP_PROFILE
-    const bool reserved = world_packets::Recording();
+    const bool reserved = world_packets::Bound();
 #else
     constexpr bool reserved = false;
 #endif
@@ -439,7 +443,7 @@ BOOL ShowRaster(const ShowHook& hook, void* raster, int display, char flags) noe
         else
         {
             BindDevice(device);
-            retry = kWarmupFrames;
+            retry = queue.device ? 0 : kWarmupFrames;
         }
     }
     if (sap_menu::open)
@@ -812,6 +816,34 @@ bool InstallMenu() noexcept
     }
     catch (...) { return false; }
 }
+
+#ifdef SAP_PROFILE
+bool YieldToRecorder(void** table) noexcept
+{
+    if (!queue.table)
+        return true;
+    if (table != queue.table || queue.showing || queue.waiting ||
+        GetCurrentThreadId() != queue.owner.load(std::memory_order_relaxed))
+        return false;
+    Drain();
+    if (!queue.lossReported)
+        return false;
+    for (const auto& barrier : barriers)
+        if (table[barrier.index] != barrier.hook && table[barrier.index] != original[barrier.index])
+            return false;
+    DWORD previous{}, unused{};
+    constexpr auto bytes = route::kDeviceMethods * sizeof(void*);
+    if (!VirtualProtect(table, bytes, PAGE_READWRITE, &previous))
+        return false;
+    queue.device = nullptr;
+    for (const auto& barrier : barriers)
+        InterlockedCompareExchangePointer(table + barrier.index, original[barrier.index], barrier.hook);
+    VirtualProtect(table, bytes, previous, &unused);
+    queue.table = nullptr;
+    features::Set(features::Present, features::Waiting);
+    return true;
+}
+#endif
 
 bool PrepareModeChange() noexcept
 {
