@@ -8,6 +8,12 @@ Start with a representative gameplay trace. Rank candidates by recoverable milli
 
 Before enabling a change by default, record the bottleneck, the smallest intervention, the evidence for correctness and repeatable end-to-end savings using the [profiling protocol](PROFILING.md#evaluating-an-optimization). Investigate tail latency regressions. Drop speculative hooks and micro-optimizations whose benefits disappear in measurement noise. Never trade image quality, draw distance, simulation correctness or UI responsiveness for a higher counter.
 
+Keep a DEV experiment only while it has a specific unresolved question
+and a next test. Promote repeatable wins after compatibility checks.
+For scene-dependent wins, measure the inactive cost and stop unnecessary
+tracking when disabled. Remove losing paths, settings and counters once
+the comparison is complete. Keep the results and revision for reference.
+
 ## Keep the existing renderer
 
 - Ship an ASI. No replacement d3d9.dll, custom API translation bridge, second renderer, shader translator or private swap chain. Leave device creation and backend selection to the existing game and user setup. DXVK stays optional.

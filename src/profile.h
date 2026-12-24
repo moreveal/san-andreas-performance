@@ -13,17 +13,12 @@ enum Event { Trial, SizeSkip, DeviceSkip, LoopSkip, ContractSkip, PipelineSkip, 
 #ifdef SAP_BENCHMARK
 struct RigidCounters
 {
-    unsigned plays{}, draws{}, batches{}, candidates{}, hardware{}, compact{};
-    unsigned long long savedBytes{};
+    unsigned plays{}, draws{}, batches{};
     void Add(const RigidCounters& r) noexcept
     {
         plays += r.plays;
         draws += r.draws;
         batches += r.batches;
-        candidates += r.candidates;
-        hardware += r.hardware;
-        compact += r.compact;
-        savedBytes += r.savedBytes;
     }
 };
 #endif

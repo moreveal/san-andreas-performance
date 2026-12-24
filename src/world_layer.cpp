@@ -1595,7 +1595,7 @@ unsigned __cdecl RenderVisible(unsigned index, const void* loopFrame, const void
         if (!recording && !gate.Ready())
             return index;
         const bool packets = frame_tuning::Use(frame_tuning::Pass::World);
-        const bool early = recording && !world_packets::StaticOnly() && assets::FullObservation() && frame_tuning::Use(frame_tuning::Pass::WorldEarly);
+        const bool early = recording && assets::FullObservation() && frame_tuning::Use(frame_tuning::Pass::WorldEarly);
         if (!packets && !early)
             return index;
         Regions memory;
@@ -1685,7 +1685,7 @@ bool __cdecl RenderLods() noexcept
     if (!recording && !gate.Ready())
         return false;
     const bool packets = frame_tuning::Use(frame_tuning::Pass::Lod);
-    const bool early = recording && !world_packets::StaticOnly() && assets::FullObservation() && frame_tuning::Use(frame_tuning::Pass::LodEarly);
+    const bool early = recording && assets::FullObservation() && frame_tuning::Use(frame_tuning::Pass::LodEarly);
     if (!packets && !early)
         return false;
     if (recording && lodPackets.Prepare(Pass::Lod, count, early))
@@ -2029,7 +2029,7 @@ bool Install(HMODULE module) noexcept
     const bool installedVisible = visible && redirect(kVisibleHook, 7, &HookVisible);
     features::Set(features::Visible, installedVisible ? features::Installed : features::Missing);
     features::Set(features::Lod, lodHookInstalled ? features::Installed : features::Missing);
-    if (sap_menu::packets && !world_packets::StaticOnly())
+    if (sap_menu::packets)
     {
         alphaPacketsInstalled = alpha && redirect(kAlphaLoop, 7, &HookAlpha);
         features::Set(features::Alpha, alphaPacketsInstalled ? features::Installed : features::Missing);

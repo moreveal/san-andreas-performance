@@ -621,9 +621,6 @@ void InstallSampObjectOrder() noexcept;
 bool NativePlacementMatches() noexcept;
 
 #ifdef SAP_BENCHMARK
-volatile long preRenderObserved = 0;
-#endif
-#ifdef SAP_BENCHMARK
 void ObserveFrameCosts();
 #endif
 void __cdecl ServiceFrame() noexcept
@@ -643,11 +640,6 @@ void __cdecl ServiceFrame() noexcept
         sap_menu::toggleRequested = true;
         requested = true;
         sap_benchmark::BootMarker("requested_master_off");
-    }
-    if (preRenderObserved)
-    {
-        static const bool observed = [] { sap_benchmark::BootMarker("static_prerender_used"); return true; }();
-        (void)observed;
     }
     const auto* benchmarkParams = reinterpret_cast<const D3DPRESENT_PARAMETERS*>(0xC9C040);
     sap_benchmark::UpdateGameWindow(benchmarkParams->hDeviceWindow, benchmarkParams->Windowed != FALSE);
@@ -1586,81 +1578,7 @@ void ObserveFrameCosts()
 }
 #endif
 
-// Only skip the no-op branch of the original CEntity::PreRender. Other
-// vtables, first visits, effects and special processing take the native body.
-// Never replace the renderer list walk or call an unknown model virtual twice.
-const std::uintptr_t preRenderBody = 0x535FA6;
-__declspec(naked) void StaticPreRender()
-{
-    __asm {
-        cmp dword ptr [enabled], 0
-        je stock
-        test dword ptr [ecx+1Ch], 200000h
-        jnz stock
-        movzx eax, word ptr [ecx+22h]
-        cmp eax, 20000
-        jae stock
-        mov edx, dword ptr [eax*4+0A9B0C8h]
-        test edx, edx
-        jz stock
-        cmp byte ptr [edx+0Dh], 0
-        jne stock
-        test byte ptr [edx+12h], 1
-        jz stock
-        mov eax, dword ptr [edx]
-        cmp dword ptr [eax+4], 04C5560h
-        jne stock
-        // Model conversion must still be the trivial return-this getter.
-        cmp word ptr ds:[04C5560h], 0C18Bh
-        jne stock
-        cmp byte ptr ds:[04C5562h], 0C3h
-        jne stock
-#ifdef SAP_BENCHMARK
-        mov dword ptr [preRenderObserved], 1
-#endif
-        movzx eax, word ptr [edx+12h]
-        ret
-    stock:
-        sub esp, 9Ch
-        jmp dword ptr [preRenderBody]
-    }
-}
-
 #ifdef SAP_PROFILE
-// Only the non-identity copy/compare block changes. The stock routine
-// retains its identity path, actual SetTransform call and HRESULT handling.
-const unsigned worldCopyResume = 0x7FA545, worldSubmit = 0x7FA5E7, worldSame = 0x7FA5D2;
-bool __fastcall PrepareWorldBasis(const void* src) noexcept
-{
-#ifdef SAP_BENCHMARK
-    static const bool noted = [] { sap_benchmark::BootMarker("world_basis_used"); return true; }();
-    (void)noted;
-#endif
-    return rw_cpu::PrepareWorld(reinterpret_cast<void*>(0x8E24D0), *reinterpret_cast<void**>(0xC98070),
-                                src, *reinterpret_cast<const unsigned*>(0xC97C68) != 0);
-}
-
-__declspec(naked) void WorldBasis()
-{
-    __asm {
-        cmp dword ptr [enabled], 0
-        je stock
-        mov ecx, eax
-        call PrepareWorldBasis
-        test al, al
-        jz same
-        jmp dword ptr [worldSubmit]
-    same:
-        jmp dword ptr [worldSame]
-    stock:
-        mov ecx, [eax]
-        mov edi, dword ptr ds:[0C98070h]
-        jmp dword ptr [worldCopyResume]
-    }
-}
-
-#endif
-
 void* __fastcall UpdateBasis(const void* src, void*, void* dest) noexcept
 {
     if (performance::IsEnabled())
@@ -1701,6 +1619,8 @@ int __cdecl FindBone(const std::byte* hierarchy, int id) noexcept
     return -1;
 }
 
+#endif
+
 void Install(HMODULE module) noexcept
 {
     pluginModule = module;
@@ -1719,18 +1639,6 @@ void Install(HMODULE module) noexcept
         // Independent, whole-function contracts. Leave foreign jumps and
         // changes inside either routine intact.
         constexpr std::array<std::uintptr_t, 0> none{};
-#ifdef SAP_PROFILE
-        // This experiment changes the transform contract used by packed shadows.
-        if (settings::Read(module, L"World", L"WorldBasisTrial") == 1 &&
-            settings::Read(module, L"World", L"PacketRenderer") != 1 &&
-            settings::Read(module, L"World", L"Retained") != 1 &&
-            MatchesFunction(0x3FA520, 0x140, 0x9ED82584F6D7D1AEull, none))
-        {
-            WritableCode code(0x3FA53D, 8);
-            if (code && MatchesFunction(0x3FA520, 0x140, 0x9ED82584F6D7D1AEull, none))
-                RedirectJump(0x3FA53D, &WorldBasis, 8);
-        }
-#endif
         if (MatchesFunction(0x19AD70, 0x54, 0x7E5186AE950464E6ull, none))
         {
             WritableCode code(0x19AD70, 6);
@@ -1747,23 +1655,6 @@ void Install(HMODULE module) noexcept
             {
                 RedirectJump(0x3C51A0, reinterpret_cast<void(*)()>(&FindBone), 5);
                 sap_menu::bonesReady = true;
-            }
-        }
-    }
-    if (imageBase == 0x400000 && settings::Read(module, L"World", L"StaticPreRender") == 1)
-    {
-        constexpr std::array<std::uintptr_t, 0> none{};
-        if (MatchesFunction(0x135FA0, 0xBB, 0x314E396B92DF53B1ull, none) &&
-            MatchesFunction(0x136BAA, 11, 0x635A18491F3E88EAull, none) &&
-            MatchesFunction(0x0C5560, 3, 0x7B290C1B0B7F4D96ull, none))
-        {
-            WritableCode code(0x135FA0, 6);
-            if (code && MatchesFunction(0x135FA0, 0xBB, 0x314E396B92DF53B1ull, none))
-            {
-                RedirectJump(0x135FA0, &StaticPreRender, 6);
-#ifdef SAP_BENCHMARK
-                sap_benchmark::BootMarker("static_prerender_installed");
-#endif
             }
         }
     }

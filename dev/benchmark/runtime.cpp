@@ -196,8 +196,8 @@ struct Capture
         if (rigid.plays)
         {
             char line[192];
-            sprintf_s(line, "rigid plays=%u draws=%u batches=%u candidates=%u hardware=%u compact=%u saved_bytes=%llu",
-                      rigid.plays, rigid.draws, rigid.batches, rigid.candidates, rigid.hardware, rigid.compact, rigid.savedBytes);
+            sprintf_s(line, "rigid plays=%u draws=%u batches=%u",
+                      rigid.plays, rigid.draws, rigid.batches);
             BootMarker(line);
         }
 #endif

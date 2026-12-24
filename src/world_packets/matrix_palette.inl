@@ -43,7 +43,6 @@ class MatrixPalette
         TextureState material{};
         std::vector<std::pair<unsigned, unsigned>> binds;
         unsigned start = 0, minimum = 0, count = 0, triangles = 0;
-        unsigned instanceStart = 0, instances = 0, firstSlot = 0;
     };
     struct Operation
     {
@@ -92,13 +91,6 @@ class MatrixPalette
     IDirect3DIndexBuffer9* indices_ = nullptr;
     std::vector<SlotVertex> stagingVertices_;
     std::vector<std::uint32_t> stagingIndices_;
-    std::vector<std::uint16_t> compact_;
-    std::vector<DWORD> instanceSlots_;
-    retained::Instances instances_;
-    bool narrow_{};
-#ifdef SAP_BENCHMARK
-    unsigned savedBytes_{};
-#endif
     unsigned verticesUploaded_ = 0, indicesUploaded_ = 0;
     unsigned payloadBytes_ = 0;
     bool uploadComplete_ = false;
@@ -125,10 +117,6 @@ class MatrixPalette
             indices_->Release();
         vertices_ = nullptr;
         indices_ = nullptr;
-        instances_.Reset();
-        compact_.clear();
-        instanceSlots_.clear();
-        narrow_ = false;
         stagingVertices_.clear();
         stagingIndices_.clear();
         verticesUploaded_ = indicesUploaded_ = 0;
@@ -149,7 +137,7 @@ class MatrixPalette
     };
     // Called on a fresh object. This stage only touches immutable snapshots.
     bool Prepare(const std::vector<Command>& tape, const D3DMATRIX& world, const DrawState& initial,
-                 const std::vector<MeshSource>& sources, bool retain)
+                 const std::vector<MeshSource>& sources)
     {
         original_.clear();
         finalBindings_.clear();
@@ -280,9 +268,6 @@ class MatrixPalette
         }
         if (!vertexCount || !indexCount)
             return false;
-#ifdef SAP_BENCHMARK
-        const auto expanded = payloadBytes_;
-#endif
         vertices.reserve(vertexCount);
         indices.reserve(indexCount);
         for (unsigned g = 0; g < groups_.size(); ++g)
@@ -322,23 +307,6 @@ class MatrixPalette
 
             group.start = unsigned(indices.size());
             group.minimum = unsigned(vertices.size());
-            // Only a whole, consecutive equal-mesh group can use one
-            // hardware draw. Store the mesh once. If instancing cannot
-            // start, the same mesh can be submitted per transform.
-            if (retain && group.draws.size() >= 2 && group.matrices.size() > 1 &&
-                instanceSlots_.size() + group.draws.size() <= 1024 &&
-                group.draws.size() * sizeof(DWORD) <= kMaxPacketBytes - payloadBytes_ &&
-                std::all_of(group.draws.begin()+1, group.draws.end(), [&](const Item& item) {
-                    return retained::SameMesh(sources[group.draws.front().mesh], sources[item.mesh]);
-                }))
-            {
-                group.instanceStart = unsigned(instanceSlots_.size());
-                group.instances = unsigned(group.draws.size());
-                for (auto draw : group.draws)
-                    instanceSlots_.push_back(DWORD(std::find(resident.begin(), resident.end(), draw.matrix) - resident.begin()));
-                group.firstSlot = instanceSlots_[group.instanceStart];
-                payloadBytes_ += group.instances * sizeof(DWORD);
-            }
             for (const auto& draw : group.draws)
             {
                 const auto slot = unsigned(std::find(resident.begin(), resident.end(), draw.matrix) - resident.begin());
@@ -351,26 +319,11 @@ class MatrixPalette
 
                 for (auto i : source.indices)
                     indices.push_back(base + i);
-                if (group.instances)
-                {
-                    payloadBytes_ -= (group.instances - 1) * unsigned(source.vertices.size()*sizeof(SlotVertex) +
-                                                                     source.indices.size()*sizeof(std::uint32_t));
-                    break;
-                }
             }
             group.triangles = (unsigned(indices.size()) - group.start) / 3;
             group.count = unsigned(vertices.size()) - group.minimum;
         }
 
-        if (retain && retained::Pack16(indices, compact_))
-        {
-            narrow_ = true;
-            payloadBytes_ -= unsigned(indices.size()) * 2;
-            std::vector<std::uint32_t>().swap(indices);
-        }
-#ifdef SAP_BENCHMARK
-        savedBytes_ = expanded - payloadBytes_;
-#endif
         return true;
     }
 
@@ -380,11 +333,10 @@ class MatrixPalette
             return UploadStatus::Ready;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(180);
         const auto yield = [&] { return std::chrono::steady_clock::now() >= deadline; };
-        if (stagingVertices_.empty() || (stagingIndices_.empty() && compact_.empty()))
+        if (stagingVertices_.empty() || stagingIndices_.empty())
             return UploadStatus::Failed;
         const auto vertexBytes = UINT(stagingVertices_.size() * sizeof(SlotVertex));
-        const auto indexBytes = narrow_ ? UINT(compact_.size()*2) : UINT(stagingIndices_.size()*4);
-        const void* indexData = narrow_ ? static_cast<const void*>(compact_.data()) : stagingIndices_.data();
+        const auto indexBytes = UINT(stagingIndices_.size()*4);
         if (!vertices_)
         {
             D3DCAPS9 caps{};
@@ -398,7 +350,7 @@ class MatrixPalette
         }
         if (!indices_)
         {
-            if (FAILED(device->CreateIndexBuffer(indexBytes, D3DUSAGE_WRITEONLY, narrow_ ? D3DFMT_INDEX16 : D3DFMT_INDEX32, D3DPOOL_MANAGED,
+            if (FAILED(device->CreateIndexBuffer(indexBytes, D3DUSAGE_WRITEONLY, D3DFMT_INDEX32, D3DPOOL_MANAGED,
                                                  &indices_, nullptr)))
                 return UploadStatus::Failed;
             if (yield())
@@ -422,17 +374,10 @@ class MatrixPalette
             return UploadStatus::Failed;
         if (yield())
             return UploadStatus::Pending;
-        if (!copy(indices_, indexData, indicesUploaded_, indexBytes))
+        if (!copy(indices_, stagingIndices_.data(), indicesUploaded_, indexBytes))
             return UploadStatus::Failed;
         if (verticesUploaded_ != vertexBytes || indicesUploaded_ != indexBytes)
             return UploadStatus::Pending;
-        if (!instanceSlots_.empty())
-        {
-            if (budget < instanceSlots_.size()*sizeof(DWORD) || yield()) return UploadStatus::Pending;
-            if (instances_.Upload(*device, instanceSlots_)) SAP_PACKET_STAGE("instances_uploaded");
-            std::vector<DWORD>().swap(instanceSlots_);
-        }
-        std::vector<std::uint16_t>().swap(compact_);
         uploadComplete_ = true;
         std::vector<SlotVertex>().swap(stagingVertices_);
         std::vector<std::uint32_t>().swap(stagingIndices_);
@@ -477,9 +422,7 @@ class MatrixPalette
         started = true;
 #ifdef SAP_BENCHMARK
         auto& totals = sap_profile::current.rigid;
-        totals.savedBytes += savedBytes_;
         ++totals.plays;
-        totals.compact += narrow_;
 #endif
         HRESULT result = D3D_OK;
         const auto use = [&](HRESULT status) {
@@ -520,33 +463,6 @@ class MatrixPalette
                 totals.draws += unsigned(g.draws.size());
                 ++totals.batches;
 #endif
-                if (g.instances && SUCCEEDED(result))
-                {
-                    const auto status = instances_.Draw(*device, g.instanceStart, g.instances, g.minimum,
-                        g.count, g.start, g.triangles, FvfCode);
-#ifdef SAP_BENCHMARK
-                    ++totals.candidates;
-                    totals.hardware += status == S_OK;
-#endif
-                    if (status != S_FALSE)
-                    {
-                        use(status);
-                        if (FAILED(status)) break;
-                        SAP_PACKET_STAGE("instances_played");
-                        continue;
-                    }
-                    const auto transform = D3DTS_WORLDMATRIX(g.firstSlot);
-                    for (auto draw : g.draws)
-                    {
-                        use(device->SetTransform(transform, &transforms_[draw.matrix]));
-                        if (FAILED(result)) break;
-                        use(device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, g.minimum, g.count, g.start, g.triangles));
-                        if (FAILED(result)) break;
-                    }
-                    use(device->SetTransform(transform, &transforms_[g.draws.front().matrix]));
-                    if (FAILED(result)) break;
-                    continue;
-                }
                 if (FAILED(result)) break;
                 use(device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, g.minimum, g.count, g.start, g.triangles));
             }

@@ -64,11 +64,22 @@ live server performance and compatibility across arbitrary ASIs remain unverifie
 * The 1,200-frame CPU experiment plus selector changes produced 219.38
   and 219.88 FPS against 269.27 and 257.16 in the controls. The experimental
   world transform changes a contract needed by packed shadows. These runs
-  cannot isolate the cost of SSE2 alone. Keep WorldBasisTrial private and off.
+  cannot isolate the cost of SSE2 alone. Removed WorldBasisTrial because it conflicted with packed shadows.
+  Measure CopyBasis and FindNode separately before promoting either.
 * A one-pass scratch gather plus default packed submission on the 6,000-frame
   clip measured 231.96 FPS and 6.88 ms p99 against 250.38 FPS and 5.35 ms p99
   in the next control. Both selected packed shadows for over 5,800 frames.
   Dropped both changes. A single pair cannot establish causality.
+
+* Removed StaticPreRender and its preset entry. Of 90 archived startup
+  logs, 17 had a saved INI requesting it and none recorded installation
+  or use. These are mixed revisions, not 17 controlled tests. Keep timing
+  the native PreRender stage. Reconsider skipping work only with a
+  reproducible eligible scene and confirmed stock code contracts.
+* Matrix and bone lookup markers each appeared in 30 startup logs.
+  Run paired CPU-only trials in a dense scene with shadows held constant.
+  For indexed shadows, hold CPU settings fixed and compare high-volume
+  scenes. Activation alone does not establish a performance benefit.
 
 ## Checks and next measurement
 

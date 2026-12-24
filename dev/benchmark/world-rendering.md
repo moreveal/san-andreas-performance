@@ -122,14 +122,10 @@ material routine. Removed the experiment. No new public render hooks.
 
 ## Retained D3D9 checkpoint
 
-Diagnostic builds only. Set `Retained=1` under `[World]` to select the
-rigid renderer instead of the legacy packet experiment. The public ASI
-does not include it. Visible and LOD ranges retain native callbacks.
-Transparency and early replay are excluded. The existing verified DXVK
-route is required. Compatible consecutive meshes share one vertex and
-index range. Stream 1 supplies fixed-function matrix indices. Unsupported
-instance setup falls back to individual transforms. Buffer identity,
-revision and command checks still apply. The master switch remains live.
+The retired rigid renderer in `v1.3-dev.1` batched consecutive identical
+meshes and packed indices. Removed the runtime path and its INI switch
+after both runs regressed. The standalone device test still exercises
+stream restoration and pixel equivalence.
 
 Screening used a 1,200-frame hidden DXVK clip at 2560x1440 with 180 warmup
 frames. SAP was enabled throughout. The experimental runs forced the

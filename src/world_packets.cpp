@@ -14,7 +14,6 @@
 #include "world_packets/buffer_capture.h"
 #include "world_packets/device_route.h"
 #include "world_packets/geometry_decode.h"
-#include "world_packets/instancing.h"
 
 #include <algorithm>
 #include <array>
@@ -112,7 +111,6 @@ constexpr unsigned kMaxSourceVertices = 100000;
 constexpr unsigned kMaxSourceIndices = 300000;
 
 #include "world_packets/draw_sources.inl"
-bool retainedMode = false;
 #include "world_packets/matrix_palette.inl"
 
 constexpr std::array observedRender{D3DRS_ALPHABLENDENABLE, D3DRS_ZENABLE,
@@ -361,7 +359,7 @@ bool BuildPacket(Job& job, world_buffer::StaticMeshes& geometry)
         }
     }
     job.geometry.meshes.clear();
-    return job.palette.Prepare(job.commands, job.initial.world, job.initial.material, meshes, retainedMode && job.pass != Pass::Alpha);
+    return job.palette.Prepare(job.commands, job.initial.world, job.initial.material, meshes);
 }
 
 class Cache
@@ -1315,8 +1313,7 @@ bool Install(HMODULE module, assets::ResetObserver reset) noexcept
 {
     // Recording intercepts every draw, even when no packet can be replayed.
     // Keep that cost and the device method hooks out of the default installation.
-    retainedMode = settings::Read(module, L"World", L"Retained") == 1;
-    if (!retainedMode && settings::Read(module, L"World", L"PacketRenderer") != 1)
+    if (settings::Read(module, L"World", L"PacketRenderer") != 1)
     {
         for (auto id : {features::Packets, features::Replay, features::Early, features::Alpha})
             features::Set(id, features::Disabled);
@@ -1351,7 +1348,6 @@ bool Install(HMODULE module, assets::ResetObserver reset) noexcept
     return true;
 }
 
-bool StaticOnly() noexcept { return retainedMode; }
 
 bool Recording() noexcept
 {

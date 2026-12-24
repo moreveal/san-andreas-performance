@@ -6,24 +6,6 @@
 
 namespace retained
 {
-// Only combine an entire consecutive material group. Geometry equality
-// includes prelighting, UVs and index order. Pointer equality isn't enough.
-template<class Mesh>
-bool SameMesh(const Mesh& a, const Mesh& b) noexcept
-{
-    return !a.vertices.empty() && a.vertices.size() == b.vertices.size() && a.indices == b.indices &&
-           !std::memcmp(a.vertices.data(), b.vertices.data(), a.vertices.size() * sizeof(a.vertices[0]));
-}
-
-inline bool Pack16(const std::vector<std::uint32_t>& source, std::vector<std::uint16_t>& result)
-{
-    for (auto index : source)
-        if (index > 65535) return false;
-    result.resize(source.size());
-    for (size_t i=0; i<source.size(); ++i) result[i] = static_cast<std::uint16_t>(source[i]);
-    return true;
-}
-
 // The existing verified DXVK path consumes the same fixed-function
 // blend indices as the palette. Move only that attribute to stream 1.
 // No custom vertex shader, copied lighting or baked view/projection.

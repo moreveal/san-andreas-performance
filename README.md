@@ -27,7 +27,7 @@ The ASI keeps the existing D3D9 device and RenderWare callbacks. It accelerates 
 
 ### Private experiments
 
-The public build excludes the command recorder and packet renderer. The [DEV preset](dev/presets/SanAndreasPerformance.ini) is for diagnostic builds only. RenderWare CPU routines, static PreRender skipping and indexed shadow volumes are still under evaluation. The additional world-transform experiment requires both RenderWareCPU=1 and WorldBasisTrial=1 with packet recording off. It changes the code contract checked by the packed shadow path and can prevent that path from installing.
+The public build excludes the command recorder and packet renderer. The [DEV preset](dev/presets/SanAndreasPerformance.ini) is for diagnostic builds only. RenderWare CPU routines and indexed shadow volumes are still under evaluation.
 
 ### Packet compatibility in DEV
 

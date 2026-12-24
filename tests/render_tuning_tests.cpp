@@ -1,7 +1,5 @@
-#include "world_packets/instancing.h"
 #include "world_packets/static_runs.h"
 #include "gain_meter.h"
-#include "rw_cpu.h"
 #include "frame_tuning.h"
 #include "world_packets/geometry_decode.h"
 #include "world_packets/early_replay.h"
@@ -24,21 +22,8 @@ void Check(bool value, const char* message)
     }
 }
 
-void TestRetained()
+void TestStaticRuns()
 {
-    std::vector<std::uint16_t> compact;
-    Check(retained::Pack16({65535,0,9}, compact) &&
-          compact == std::vector<std::uint16_t>{65535,0,9}, "Exact narrow indices");
-    Check(!retained::Pack16({65536,0,9}, compact) && compact.front()==65535, "No narrowing overflow");
-    struct Mesh { std::vector<unsigned> vertices, indices; };
-    Mesh a{{0,1,2},{0,1,2}}, b=a;
-    Check(retained::SameMesh(a,b), "Equal data at different addresses");
-    b.vertices[1] ^= 0x80000000u;
-    Check(!retained::SameMesh(a,b), "Different vertex bits");
-    b=a;
-    std::swap(b.indices[0], b.indices[1]);
-    Check(!retained::SameMesh(a,b), "Different winding");
-
     // Exhaustive patterns include gaps, split boundaries and short tails.
     for (unsigned mask=0; mask<65536; ++mask)
     {
@@ -86,25 +71,6 @@ void TestGainMeter()
     for (unsigned i=0; i<10; ++i) sample(true, 90);
     meter.Sample(false, 110, now+16000, true);
     Check(!meter.modes[1].Rate(), "Discard stale reference");
-}
-
-void TestWorldBasis()
-{
-    std::array<unsigned,17> source{}, scratch{}, cache{};
-    auto* a = source.data()+1;
-    auto* b = scratch.data()+1;
-    auto* c = cache.data()+1;
-    for (unsigned i=0; i<16; ++i) a[i] = i;
-    a[6] = 0x7fc01234;
-    b[15] = 0x3f800000;
-    Check(rw_cpu::PrepareWorld(b,c,a,false), "Cold transform");
-    for (unsigned i=0; i<16; ++i)
-        Check(c[i] == (i%4 == 3 ? (i==15 ? 0x3f800000u : 0u) : a[i]), "Preserve fourth column");
-    a[3] = 0xffffffff;
-    Check(!rw_cpu::PrepareWorld(b,c,a,false), "Ignore flags and compare NaN payload as bits");
-    a[0] = 0x80000000;
-    Check(rw_cpu::PrepareWorld(b,c,a,false), "Signed zero changes");
-    Check(rw_cpu::PrepareWorld(b,c,a,true), "Leave identity mode");
 }
 
 void TestSplitDecisions()
@@ -430,9 +396,8 @@ void TestDecode(D3DFORMAT format)
 
 int main()
 {
-    TestRetained();
+    TestStaticRuns();
     TestGainMeter();
-    TestWorldBasis();
     TestSplitDecisions();
     TestDependentTuning();
     TestEarlyReplayState();
