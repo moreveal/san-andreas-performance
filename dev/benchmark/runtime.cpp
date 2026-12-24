@@ -1,6 +1,7 @@
 #include "benchmark_runtime.h"
 #ifndef SAP_BENCHMARK_TEST
 #include "boot_marker.h"
+#include "frame_cost.h"
 #endif
 
 #include "features.h"
@@ -188,6 +189,9 @@ struct Capture
     {
         done = true;
 #ifndef SAP_BENCHMARK_TEST
+        if (Config().detailed) sap_cost::Report(frequency);
+#endif
+#ifndef SAP_BENCHMARK_TEST
         if (ReplayMode(Config().mode))
         {
             constexpr const char* results[] = {"replay_measurement_complete", "replay_measurement_focus_lost",
@@ -337,6 +341,9 @@ struct Capture
         }
         try { frames.push_back(record); }
         catch (...) { Finish(Completion::LimitReached); return; }
+#ifndef SAP_BENCHMARK_TEST
+        if (config.detailed) sap_cost::Accept(ticks);
+#endif
         elapsed += ticks;
         rendered += shows;
         shows = failed = 0;

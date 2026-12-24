@@ -7,6 +7,7 @@
 #include "samp_inputs.h"
 #include "native_tape.h"
 #include "boot_marker.h"
+#include "frame_cost.h"
 #include "checkpoints.h"
 #include "offline_transport.h"
 #include "user_directory.h"
@@ -622,12 +623,15 @@ bool NativePlacementMatches() noexcept;
 #ifdef SAP_BENCHMARK
 volatile long preRenderObserved = 0;
 #endif
+#ifdef SAP_BENCHMARK
+void ObserveFrameCosts();
+#endif
 void __cdecl ServiceFrame() noexcept
 {
     static const bool menuReady = (sap_menu::Configure(pluginModule), presentation::InstallMenu());
     sap_menu::ready = menuReady;
 #ifdef SAP_BENCHMARK
-    static const bool bootFrame = [] { sap_benchmark::BootMarker("service_frame"); return true; }();
+    static const bool bootFrame = [] { sap_benchmark::BootMarker("service_frame"); ObserveFrameCosts(); return true; }();
     (void)bootFrame;
     if (preRenderObserved)
     {
@@ -1453,6 +1457,71 @@ void InstallMouse() noexcept
     }
 }
 
+#ifdef SAP_BENCHMARK
+// Only observe direct calls in the private 1.0 US detail run. Preserve
+// existing external destinations. Each marker transfers to its target with
+// the caller's stack, registers, flags and return address unchanged.
+#define SAP_STAGE(Name, Target) \
+    static unsigned destination##Name = Target; \
+    void __cdecl Mark##Name() noexcept { sap_cost::Mark(sap_cost::Name); } \
+    __declspec(naked) void Enter##Name() { \
+        __asm pushfd \
+        __asm pushad \
+        __asm call Mark##Name \
+        __asm popad \
+        __asm popfd \
+        __asm jmp dword ptr [destination##Name] \
+    }
+SAP_STAGE(Process, 0x53BEE0)
+SAP_STAGE(Audio, 0x507750)
+SAP_STAGE(List, 0x5556E0)
+SAP_STAGE(PreRender, 0x553910)
+SAP_STAGE(Setup, 0x563430)
+SAP_STAGE(Scene, 0x53DF40)
+SAP_STAGE(Roads, 0x553A10)
+SAP_STAGE(AfterRoads, 0x6FB630)
+SAP_STAGE(World, 0x553AA0)
+SAP_STAGE(AfterWorld, 0x59E6A0)
+SAP_STAGE(Water, 0x6EF650)
+SAP_STAGE(Shadows, 0x707F40)
+SAP_STAGE(AfterShadows, 0x5DBAE0)
+SAP_STAGE(Fading, 0x5531E0)
+SAP_STAGE(Effects, 0x53E170)
+SAP_STAGE(Hud, 0x53E230)
+#undef SAP_STAGE
+
+void ObserveFrameCosts()
+{
+    if (!sap_benchmark::Detailed()) return;
+    const auto observe = [](unsigned site, unsigned& native, void (*entry)()) {
+        const auto rva = site - 0x400000;
+        const auto current = CallTarget(rva, imageBase);
+        if (!current || !ExecutableAllocation(current, 1) || current == reinterpret_cast<unsigned>(entry)) return;
+        if (current != native && ExecutableAllocation(current, 1) == imageBase) return;
+        native = current;
+        WritableCode code(rva, 5);
+        if (code && CallTarget(rva, imageBase) == native)
+            RedirectCall(rva, entry);
+    };
+    observe(0x53E981, destinationProcess, &EnterProcess);
+    observe(0x53E98B, destinationAudio, &EnterAudio);
+    observe(0x53E9F9, destinationList, &EnterList);
+    observe(0x53E9FE, destinationPreRender, &EnterPreRender);
+    observe(0x53EA03, destinationSetup, &EnterSetup);
+    observe(0x53EABF, destinationScene, &EnterScene);
+    observe(0x53DFD3, destinationRoads, &EnterRoads);
+    observe(0x53DFD8, destinationAfterRoads, &EnterAfterRoads);
+    observe(0x53DFDD, destinationWorld, &EnterWorld);
+    observe(0x53DFE9, destinationAfterWorld, &EnterAfterWorld);
+    observe(0x53E004, destinationWater, &EnterWater);
+    observe(0x53E0BE, destinationShadows, &EnterShadows);
+    observe(0x53E103, destinationAfterShadows, &EnterAfterShadows);
+    observe(0x53E019, destinationFading, &EnterFading);
+    observe(0x53EAD3, destinationEffects, &EnterEffects);
+    observe(0x53EB12, destinationHud, &EnterHud);
+}
+#endif
+
 // Only skip the no-op branch of the original CEntity::PreRender. Other
 // vtables, first visits, effects and special processing take the native body.
 // Never replace the renderer list walk or call an unknown model virtual twice.
@@ -1627,6 +1696,7 @@ void Install(HMODULE module) noexcept
             audioModule = module;
 #ifdef SAP_BENCHMARK
             sap_benchmark::InstallNativeCapture();
+
 #endif
             InstallMouse();
             InstallPrelight();

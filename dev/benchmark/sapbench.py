@@ -441,7 +441,7 @@ def main(argv=None):
         return 2
     if options.command == "inspect-session" and not report["approximate_capture_ready"]:
         return 2
-    if options.command in ("compare-replays", "run-replay", "run-suite") and not (report.get("replay_validated") or report.get("comparison_qualified") or report.get("qualified")):
+    if options.command in ("compare-replays", "run-replay", "run-suite") and not (report.get("replay_validated") or report.get("comparison_qualified") or report.get("qualified") or (options.command == "run-replay" and report.get("diagnostic_complete"))):
         return 2
     if options.command in ("apply-live-record", "restore-live-record") and not report["passed"]:
         return 2

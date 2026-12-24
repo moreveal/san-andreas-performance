@@ -6,6 +6,7 @@
 #include "benchmark_runtime.h"
 #include "frame_tuning.h"
 #include "boot_marker.h"
+#include "frame_cost.h"
 #include "native_tape.h"
 #endif
 #include <algorithm>
@@ -203,6 +204,7 @@ void Begin(HMODULE module, bool focused, bool on, unsigned width, unsigned heigh
                 frame_tuning::probePhase = (frame_tuning::probePhase+1)%4;
             }
         }
+        if (sap_benchmark::Detailed()) sap_cost::Boundary(now);
         sap_benchmark::FrameBoundary(current, now, focused, on, width, height);
         current = {};
         current.on = on;

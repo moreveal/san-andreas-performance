@@ -376,7 +376,7 @@ def prepare_replay(recording, game_root, asi, ini, directory, variant, window, w
             'SAP_BENCHMARK_OUTPUT': str(directory / 'observation.sapbench'),
             'SAP_BENCHMARK_SECONDS': capture_plan['environment']['SAP_BENCHMARK_SECONDS'],
             'SAP_BENCHMARK_WARMUP': str(warmup),
-            'SAP_BENCHMARK_DETAILED': '0',
+            'SAP_BENCHMARK_DETAILED': '1' if os.environ.get('SAP_BENCH_DETAIL') == '1' else '0',
         },
         'runtime_verified': False,
         'replay_validated': False,
@@ -394,6 +394,9 @@ def replay_environment(directory, plan):
     window = plan['environment']['SAP_BENCHMARK_WINDOW']
     if window not in WINDOW_MODES:
         raise ValueError('unsupported replay window mode')
+    detail = plan['environment'].get('SAP_BENCHMARK_DETAILED')
+    if detail not in ('0', '1'):
+        raise ValueError('invalid detail mode')
     env = {
         'SAP_BENCHMARK_MODE': 'replay',
         'SAP_BENCHMARK_TRUSTED_OFFLINE': '1',
@@ -405,7 +408,7 @@ def replay_environment(directory, plan):
         'SAP_BENCHMARK_OUTPUT': str(directory / 'observation.sapbench'),
         'SAP_BENCHMARK_SECONDS': capture_plan['environment']['SAP_BENCHMARK_SECONDS'],
         'SAP_BENCHMARK_WARMUP': plan['environment']['SAP_BENCHMARK_WARMUP'],
-        'SAP_BENCHMARK_DETAILED': '0',
+        'SAP_BENCHMARK_DETAILED': detail,
     }
     if plan['environment'] != env:
         raise ValueError('replay plan environment changed or unsupported window mode')
@@ -433,7 +436,7 @@ def launch_replay(executable, fixture, output, timeout, variables):
             'boot_report': str(boot) if boot.is_file() else None}
 
 
-def collect_execution(directory, execution, summarize, capture, warmup, window, require_trace=True):
+def collect_execution(directory, execution, summarize, capture, warmup, window, require_trace=True, detail=False):
     failures = []
     boot = execution['boot'] or {}
     native_path = directory / 'native-replay.json'
@@ -458,7 +461,7 @@ def collect_execution(directory, execution, summarize, capture, warmup, window, 
             or status.get('server_connection_observed') is not False):
         failures.append('native or semantic replay incomplete or transport unverified')
     if require_trace and (not trace or trace['kind'] != 'replay_measurement' or trace['window_mode'] != WINDOW_MODES[window]
-            or trace['completion'] != 'complete' or not trace['statistics'] or trace['detailed']
+            or trace['completion'] != 'complete' or not trace['statistics'] or trace['detailed'] != detail
             or trace['warmup_frames'] != warmup or trace['frame_count'] + trace['warmup_frames'] != capture['measured_clock_records']):
         failures.append('measured replay frames incomplete or mismatched')
     return {**execution, 'native_status': status, 'observation': trace, 'functional_checkpoints': checkpoint,
@@ -484,7 +487,7 @@ def run_replay(directory, executable, timeout, summarize, visual=False):
         raise ValueError('run directory already contains execution output')
     execution = launch_replay(executable, fixture, directory / 'launcher', timeout, variables)
     window = variables['SAP_BENCHMARK_WINDOW']
-    measured = collect_execution(directory, execution, summarize, plan['capture'], int(variables['SAP_BENCHMARK_WARMUP']), window)
+    measured = collect_execution(directory, execution, summarize, plan['capture'], int(variables['SAP_BENCHMARK_WARMUP']), window, detail=variables['SAP_BENCHMARK_DETAILED'] == '1')
     report = {'schema_version': 1, 'kind': 'replay_run', 'directory': str(directory), 'measured': measured,
               'replay_validated': False, 'qualified': False, 'failures': list(measured['failures']),
               'diagnostic_limitations': [], 'selected_coverage': coverage_report(plan['fixture_marker']),
@@ -539,7 +542,10 @@ def run_replay(directory, executable, timeout, summarize, visual=False):
         report['diagnostic_limitations'].append('full asset overrides, renderer chain or activation equivalence unverified')
     if not measured['functional_checkpoints_match_capture']:
         report['diagnostic_limitations'].append('functional checkpoints differ from live capture or are unavailable')
-    if not report['failures']:
+    if variables['SAP_BENCHMARK_DETAILED'] == '1':
+        report['diagnostic_complete'] = not report['failures']
+        report['qualification'] = 'diagnostic_only'
+    elif not report['failures']:
         status = measured['native_status']
         trace = measured['observation']
         verification = {

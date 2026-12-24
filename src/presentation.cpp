@@ -7,6 +7,7 @@
 #include "benchmark_runtime.h"
 #include "snapshot.h"
 #include "boot_marker.h"
+#include "frame_cost.h"
 #include "user_directory.h"
 #include "game_window.h"
 #endif
@@ -408,6 +409,9 @@ BOOL ShowRaster(const ShowHook& hook, void* raster, int display, char flags) noe
         sap_benchmark::CaptureSnapshot(device);
     }
 #endif
+#ifdef SAP_BENCHMARK
+    if (sap_benchmark::Detailed()) sap_cost::Mark(sap_cost::Present);
+#endif
     const auto showing = queue.showing;
     queue.showing = true;
     const bool nested = world_layer::assets::presenting;
@@ -415,6 +419,9 @@ BOOL ShowRaster(const ShowHook& hook, void* raster, int display, char flags) noe
     const auto result = hook.get_trampoline()(raster, display, flags);
     world_layer::assets::presenting = nested;
     queue.showing = showing;
+#ifdef SAP_BENCHMARK
+    if (sap_benchmark::Detailed()) sap_cost::Mark(sap_cost::Between);
+#endif
     if (result && !showing)
         sap_menu::GameFrameShown();
 #ifdef SAP_BENCHMARK

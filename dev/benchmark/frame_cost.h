@@ -1,0 +1,62 @@
+#pragma once
+#include "boot_marker.h"
+#include <windows.h>
+#include <array>
+#include <cstdio>
+
+namespace sap_cost
+{
+enum Phase { Service, Process, Audio, List, PreRender, Setup, Scene, Roads, AfterRoads, World, AfterWorld, Water, Fading, Shadows, AfterShadows,
+             Effects, Hud, Present, Between, Count };
+inline constexpr const char* labels[] = {"service", "process", "audio_camera", "list", "prerender", "setup",
+    "scene_start", "roads", "after_roads", "world", "after_world", "water", "fading", "shadows", "after_shadows", "effects", "hud", "present", "between"};
+inline thread_local struct Clock
+{
+    long long previous{};
+    Phase active = Service;
+    std::array<long long, Count> ticks{}, prior{}, total{};
+    unsigned accepted{};
+} clock;
+
+inline void Advance(Phase phase, long long now) noexcept
+{
+    if (clock.previous) clock.ticks[clock.active] += now - clock.previous;
+    clock.previous = now;
+    clock.active = phase;
+}
+
+inline void Mark(Phase phase) noexcept
+{
+    LARGE_INTEGER tick;
+    QueryPerformanceCounter(&tick);
+    Advance(phase, tick.QuadPart);
+}
+
+inline void Boundary(long long now) noexcept
+{
+    Advance(Service, now);
+    clock.prior = clock.ticks;
+    clock.ticks.fill(0);
+}
+
+inline void Accept(long long elapsed) noexcept
+{
+    long long sum = 0;
+    for (auto v : clock.prior) sum += v;
+    if (sum != elapsed) return;
+    ++clock.accepted;
+    for (unsigned i = 0; i < Count; ++i) clock.total[i] += clock.prior[i];
+}
+
+inline void Report(long long frequency) noexcept
+{
+    if (!clock.accepted || !frequency) return;
+    char line[120];
+    for (unsigned i = 0; i < Count; ++i)
+    {
+        sprintf_s(line, "cost %s %.3f us frames=%u", labels[i],
+                  clock.total[i] * 1e6 / frequency / clock.accepted, clock.accepted);
+        sap_benchmark::BootMarker(line);
+    }
+}
+}

@@ -364,3 +364,16 @@ The comparator checks resolution and RGB differences, ignores the unused
 backbuffer alpha channel, and reports changed pixels and channel errors.
 The tolerances must eventually be calibrated using repeatable A/A replay
 runs. A matching image alone does not qualify a replay.
+## Exclusive frame timing
+
+For a private diagnostic run set `SAP_BENCH_DETAIL=1` during preparation.
+The plan stores the setting. The boot log contains `cost` rows in microseconds
+per measured frame. The interval starts at the SAP service boundary. Timings
+run from one observed entry to the next, including other work in between.
+Missing markers merge into the preceding interval. A zero row is not evidence
+of zero work. Presentation includes the outer wrapper and any driver waits.
+Between includes replay input delivery. Inclusive SAP timers overlap this
+breakdown and must never be added to it. Only intervals whose sum exactly
+matches the recorded frame ticks are counted. The CLI reports a completed
+diagnostic separately and excludes it from performance comparisons.
+Unset the variable before timing A/B variants.
