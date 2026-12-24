@@ -1562,6 +1562,41 @@ __declspec(naked) void StaticPreRender()
     }
 }
 
+#ifdef SAP_PROFILE
+// Only the non-identity copy/compare block changes. The stock routine
+// retains its identity path, actual SetTransform call and HRESULT handling.
+const unsigned worldCopyResume = 0x7FA545, worldSubmit = 0x7FA5E7, worldSame = 0x7FA5D2;
+bool __fastcall PrepareWorldBasis(const void* src) noexcept
+{
+#ifdef SAP_BENCHMARK
+    static const bool noted = [] { sap_benchmark::BootMarker("world_basis_used"); return true; }();
+    (void)noted;
+#endif
+    return rw_cpu::PrepareWorld(reinterpret_cast<void*>(0x8E24D0), *reinterpret_cast<void**>(0xC98070),
+                                src, *reinterpret_cast<const unsigned*>(0xC97C68) != 0);
+}
+
+__declspec(naked) void WorldBasis()
+{
+    __asm {
+        cmp dword ptr [enabled], 0
+        je stock
+        mov ecx, eax
+        call PrepareWorldBasis
+        test al, al
+        jz same
+        jmp dword ptr [worldSubmit]
+    same:
+        jmp dword ptr [worldSame]
+    stock:
+        mov ecx, [eax]
+        mov edi, dword ptr ds:[0C98070h]
+        jmp dword ptr [worldCopyResume]
+    }
+}
+
+#endif
+
 void* __fastcall UpdateBasis(const void* src, void*, void* dest) noexcept
 {
     if (performance::IsEnabled())
@@ -1619,6 +1654,15 @@ void Install(HMODULE module) noexcept
         // Independent, whole-function contracts. Leave foreign jumps and
         // changes inside either routine intact.
         constexpr std::array<std::uintptr_t, 0> none{};
+#ifdef SAP_PROFILE
+        if (settings::Read(module, L"World", L"PacketRenderer") != 1 &&
+            MatchesFunction(0x3FA520, 0x140, 0x9ED82584F6D7D1AEull, none))
+        {
+            WritableCode code(0x3FA53D, 8);
+            if (code && MatchesFunction(0x3FA520, 0x140, 0x9ED82584F6D7D1AEull, none))
+                RedirectJump(0x3FA53D, &WorldBasis, 8);
+        }
+#endif
         if (MatchesFunction(0x19AD70, 0x54, 0x7E5186AE950464E6ull, none))
         {
             WritableCode code(0x19AD70, 6);

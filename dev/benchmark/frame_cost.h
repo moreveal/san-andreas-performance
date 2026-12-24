@@ -7,9 +7,9 @@
 namespace sap_cost
 {
 enum Phase { Service, Process, Audio, List, PreRender, Setup, Scene, Roads, AfterRoads, World, AfterWorld, Water, Fading, Shadows, AfterShadows,
-             Effects, Hud, Present, Between, Count };
+             Effects, Hud, Present, Between, ShadowCopy, ShadowPack, ShadowDraw, Count };
 inline constexpr const char* labels[] = {"service", "process", "audio_camera", "list", "prerender", "setup",
-    "scene_start", "roads", "after_roads", "world", "after_world", "water", "fading", "shadows", "after_shadows", "effects", "hud", "present", "between"};
+    "scene_start", "roads", "after_roads", "world", "after_world", "water", "fading", "shadows", "after_shadows", "effects", "hud", "present", "between", "shadow_copy", "shadow_pack", "shadow_draw"};
 inline thread_local struct Clock
 {
     long long previous{};

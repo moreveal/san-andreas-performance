@@ -21,6 +21,23 @@ inline void CopyBasis(void* dest, const void* src) noexcept
     }
 }
 
+// RwMatrix is four XYZ rows with non-coordinate words. Keep D3D's
+// fourth column intact and compare exact bits, including signed zeros.
+inline bool PrepareWorld(void* scratch, void* cached, const void* src, bool identity) noexcept
+{
+    CopyBasis(scratch, src);
+    const auto* in = static_cast<const __m128i*>(scratch);
+    auto* out = static_cast<__m128i*>(cached);
+    auto diff = _mm_setzero_si128();
+    for (unsigned row = 0; row < 4; ++row)
+        diff = _mm_or_si128(diff, _mm_xor_si128(_mm_loadu_si128(in + row), _mm_loadu_si128(out + row)));
+    if (!identity && _mm_movemask_epi8(_mm_cmpeq_epi8(diff, _mm_setzero_si128())) == 0xffff)
+        return false;
+    for (unsigned row = 0; row < 4; ++row)
+        _mm_storeu_si128(out + row, _mm_loadu_si128(in + row));
+    return true;
+}
+
 struct Node { int id; int data[3]; };
 static_assert(sizeof(Node) == 16);
 

@@ -5,6 +5,8 @@
 #include "shadow_topology.h"
 #ifdef SAP_BENCHMARK
 #include "boot_marker.h"
+#include "frame_cost.h"
+#include "benchmark_runtime.h"
 #endif
 #include "performance_mode.h"
 #include "frame_tuning.h"
@@ -112,6 +114,15 @@ bool DrawPackedVolumes(IDirect3DDevice9& device, const ShadowObject* scene, unsi
     if (count < minimumVertices)
         return false;
 
+#ifdef SAP_BENCHMARK
+    const auto beforeBatch = sap_cost::clock.active;
+    struct RestorePhase
+    {
+        sap_cost::Phase old;
+        ~RestorePhase() { if (sap_benchmark::Detailed()) sap_cost::Mark(old); }
+    } restore{beforeBatch};
+    if (sap_benchmark::Detailed()) sap_cost::Mark(sap_cost::ShadowCopy);
+#endif
     thread_local std::vector<Vec3> packed;
     try
     {
@@ -175,6 +186,9 @@ bool DrawPackedVolumes(IDirect3DDevice9& device, const ShadowObject* scene, unsi
     while (submitted < count)
     {
         const auto batch = (std::min)(perDraw, count - submitted);
+#ifdef SAP_BENCHMARK
+        if (sap_benchmark::Detailed()) sap_cost::Mark(sap_cost::ShadowPack);
+#endif
         bool drawn = false;
         const unsigned slot = submitted / perDraw;
         if (indexedPath && slot < layouts.size() && batch >= minimumVertices)
@@ -186,6 +200,9 @@ bool DrawPackedVolumes(IDirect3DDevice9& device, const ShadowObject* scene, unsi
                 const auto unique = topology.Compact(packed.data() + submitted, batch, compact.data());
                 if (unique && unique * 3 <= batch * 2)
                 {
+#ifdef SAP_BENCHMARK
+                    if (sap_benchmark::Detailed()) sap_cost::Mark(sap_cost::ShadowDraw);
+#endif
                     drawn = SUCCEEDED(device.DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST, 0, unique, batch / 3,
                         topology.Indices(), D3DFMT_INDEX16, compact.data(), sizeof(Vec3)));
                     if (!drawn)
@@ -204,6 +221,9 @@ bool DrawPackedVolumes(IDirect3DDevice9& device, const ShadowObject* scene, unsi
                 indexedPath = false;
             }
         }
+#ifdef SAP_BENCHMARK
+        if (sap_benchmark::Detailed()) sap_cost::Mark(sap_cost::ShadowDraw);
+#endif
         if (!drawn && FAILED(device.DrawPrimitiveUP(D3DPT_TRIANGLELIST, batch / 3, packed.data() + submitted, sizeof(Vec3))))
             break;
         submitted += batch;

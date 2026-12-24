@@ -1,3 +1,4 @@
+#include "rw_cpu.h"
 #include "frame_tuning.h"
 #include "world_packets/geometry_decode.h"
 #include "world_packets/early_replay.h"
@@ -18,6 +19,25 @@ void Check(bool value, const char* message)
         std::cerr << message << '\n';
         std::exit(1);
     }
+}
+
+void TestWorldBasis()
+{
+    std::array<unsigned,17> source{}, scratch{}, cache{};
+    auto* a = source.data()+1;
+    auto* b = scratch.data()+1;
+    auto* c = cache.data()+1;
+    for (unsigned i=0; i<16; ++i) a[i] = i;
+    a[6] = 0x7fc01234;
+    b[15] = 0x3f800000;
+    Check(rw_cpu::PrepareWorld(b,c,a,false), "Cold transform");
+    for (unsigned i=0; i<16; ++i)
+        Check(c[i] == (i%4 == 3 ? (i==15 ? 0x3f800000u : 0u) : a[i]), "Preserve fourth column");
+    a[3] = 0xffffffff;
+    Check(!rw_cpu::PrepareWorld(b,c,a,false), "Ignore flags and compare NaN payload as bits");
+    a[0] = 0x80000000;
+    Check(rw_cpu::PrepareWorld(b,c,a,false), "Signed zero changes");
+    Check(rw_cpu::PrepareWorld(b,c,a,true), "Leave identity mode");
 }
 
 void TestSplitDecisions()
@@ -332,6 +352,7 @@ void TestDecode(D3DFORMAT format)
 
 int main()
 {
+    TestWorldBasis();
     TestSplitDecisions();
     TestDependentTuning();
     TestEarlyReplayState();
