@@ -931,6 +931,44 @@ void StopBufferCapture() noexcept
         mirror->Reset();
 }
 
+namespace
+{
+template <class T>
+struct ReleaseCom
+{
+    void operator()(T* object) const noexcept
+    {
+        object->Release();
+    }
+};
+template <class T>
+using Com = std::unique_ptr<T, ReleaseCom<T>>;
+}
+
+bool EnsureDevice(IDirect3DDevice9* device, ResetObserver beforeReset, bool captureBuffers) noexcept
+{
+    if (!device)
+        return false;
+    if (gpuInstalled)
+        return DeviceHooksIntact(device) && (!captureBuffers || capturedBuffers.load(std::memory_order_acquire));
+
+    // Grass can be the first consumer, before any retained world span exists.
+    IDirect3DTexture9* texture = nullptr;
+    if (FAILED(device->CreateTexture(1, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &texture, nullptr)))
+        return false;
+    const Com<IDirect3DTexture9> keepTexture(texture);
+    IDirect3DVertexBuffer9* vertex = nullptr;
+    if (FAILED(device->CreateVertexBuffer(128, 0, 0, D3DPOOL_MANAGED, &vertex, nullptr)))
+        return false;
+    const Com<IDirect3DVertexBuffer9> keepVertex(vertex);
+    IDirect3DIndexBuffer9* index = nullptr;
+    if (FAILED(device->CreateIndexBuffer(16, 0, D3DFMT_INDEX16, D3DPOOL_MANAGED, &index, nullptr)))
+        return false;
+    const Com<IDirect3DIndexBuffer9> keepIndex(index);
+
+    return InstallDevice(device, texture, vertex, index, nullptr, beforeReset, captureBuffers);
+}
+
 bool InstallDevice(IDirect3DDevice9* device, IDirect3DTexture9* sampleTexture, IDirect3DVertexBuffer9* sampleVertices,
                    IDirect3DIndexBuffer9* sampleIndices, void* context, ResetObserver beforeReset,
                    bool captureBuffers) noexcept
@@ -1025,6 +1063,19 @@ bool InstallDevice(IDirect3DDevice9* device, IDirect3DTexture9* sampleTexture, I
 bool ResetReady() noexcept
 {
     return resetReady.load();
+}
+
+bool ChainsDeviceHook(void** slot, void* previous) noexcept
+{
+    if (!gpuInstalled)
+        return false;
+    for (unsigned i = 0; i < installedGpuHooks; ++i)
+    {
+        const auto& hook = gpuHooks[i];
+        if (hook.slot == slot)
+            return *slot == hook.detour && *hook.original == previous;
+    }
+    return false;
 }
 
 bool DeviceHooksIntact(IDirect3DDevice9* device) noexcept

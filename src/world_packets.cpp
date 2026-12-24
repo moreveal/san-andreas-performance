@@ -1229,17 +1229,6 @@ void ResetDevice(void*) noexcept
     resetLayers(nullptr);
 }
 
-template <class T>
-struct ReleaseCom
-{
-    void operator()(T* object) const noexcept
-    {
-        object->Release();
-    }
-};
-template <class T>
-using Com = std::unique_ptr<T, ReleaseCom<T>>;
-
 void PrepareDevice(IDirect3DDevice9* gameDevice) noexcept
 {
     if (runtime)
@@ -1248,31 +1237,32 @@ void PrepareDevice(IDirect3DDevice9* gameDevice) noexcept
     auto* device = deviceRoute.Resolve(gameDevice);
     auto** table = device_route::Methods(device);
     if (!table)
+    {
+        SAP_PACKET_STAGE("packet_route_failed");
         return;
+    }
     const auto* backend = device_route::Region(table[6], 1, true);
     device_route::Regions regions;
     D3DCAPS9 caps{};
-    if (!backend || !device_route::SupportsReplayDevice(device, regions, caps) ||
-        !MatrixPalette::Supported(caps) || caps.MaxTextureBlendStages < 2 || caps.MaxSimultaneousTextures < 2)
+    if (!backend || !device_route::SupportsReplayDevice(device, regions, caps))
+    {
+        SAP_PACKET_STAGE("packet_device_contract_failed");
         return;
-    IDirect3DTexture9* texture = nullptr;
-    if (FAILED(device->CreateTexture(1, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &texture, nullptr)))
+    }
+    if (!MatrixPalette::Supported(caps) || caps.MaxTextureBlendStages < 2 || caps.MaxSimultaneousTextures < 2)
+    {
+        SAP_PACKET_STAGE("packet_caps_failed");
         return;
-    const Com<IDirect3DTexture9> keepTexture(texture);
-    IDirect3DVertexBuffer9* vertex = nullptr;
-    if (FAILED(device->CreateVertexBuffer(128, 0, 0, D3DPOOL_MANAGED, &vertex, nullptr)))
-        return;
-    const Com<IDirect3DVertexBuffer9> keepVertex(vertex);
-    IDirect3DIndexBuffer9* index = nullptr;
-    if (FAILED(device->CreateIndexBuffer(16, 0, D3DFMT_INDEX16, D3DPOOL_MANAGED, &index, nullptr)))
-        return;
-    const Com<IDirect3DIndexBuffer9> keepIndex(index);
-
+    }
     auto pending = std::unique_ptr<Recorder>(new (std::nothrow) Recorder(device));
     if (!pending || !InstallDeviceCommands(device, backend))
-        return;
-    if (!assets::InstallDevice(device, texture, vertex, index, nullptr, &ResetDevice, true))
     {
+        SAP_PACKET_STAGE("packet_commands_failed");
+        return;
+    }
+    if (!assets::EnsureDevice(device, &ResetDevice, true))
+    {
+        SAP_PACKET_STAGE("packet_resource_observers_failed");
         RemoveDeviceCommands();
         return;
     }
@@ -1286,9 +1276,12 @@ void PrepareDevice(IDirect3DDevice9* gameDevice) noexcept
 constexpr std::uintptr_t kBootstrap = 0x7F6858;
 std::uintptr_t vertexManager = 0;
 
+bool retryDevice = false;
+
 void __cdecl ObserveDevice() noexcept
 {
     PrepareDevice(*reinterpret_cast<IDirect3DDevice9**>(0xC97C28));
+    retryDevice = !runtime;
 }
 
 __declspec(naked) void BeforeVertexManager()
@@ -1344,6 +1337,15 @@ bool Install(HMODULE module, assets::ResetObserver reset) noexcept
     return true;
 }
 
+void RetryDevice(IDirect3DDevice9* device) noexcept
+{
+    // One retry on the creation thread before presentation claims overlapping slots.
+    if (!retryDevice || !device)
+        return;
+    retryDevice = false;
+    SAP_PACKET_STAGE("packet_device_retry");
+    PrepareDevice(device);
+}
 
 bool Recording() noexcept
 {

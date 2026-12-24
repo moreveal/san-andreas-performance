@@ -79,6 +79,14 @@ inline void** Methods(IDirect3DDevice9* device, Regions* regions = nullptr) noex
     return read(table, kDeviceMethods * sizeof(void*)) ? table : nullptr;
 }
 
+// Parent tables may also be allocated per instance. Verify CheckDeviceType
+// and GetDeviceCaps by code address without depending on the table storage.
+inline bool ParentMethodsValid(void** table, Regions& regions, const void* owner) noexcept
+{
+    return owner && regions.Find(table, 17 * sizeof(void*)) && regions.Find(table[9], 1, true) == owner &&
+           regions.Find(table[14], 1, true) == owner;
+}
+
 // Require a coherent D3D9 device and parent, including through forwarding wrappers.
 // Command and resource hook ownership is checked separately at installation.
 inline bool SupportsReplayDevice(IDirect3DDevice9* device, Regions& regions, D3DCAPS9& caps) noexcept
@@ -101,7 +109,7 @@ inline bool SupportsReplayDevice(IDirect3DDevice9* device, Regions& regions, D3D
     IDirect3D9* parent = nullptr;
     if (FAILED(device->GetDirect3D(&parent)) || !parent)
         return false;
-    const bool coherent = regions.Find(*reinterpret_cast<void***>(parent), sizeof(void*)) == owner;
+    const bool coherent = ParentMethodsValid(*reinterpret_cast<void***>(parent), regions, owner);
     parent->Release();
     return coherent;
 }

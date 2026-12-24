@@ -50,10 +50,12 @@ class CacheLease
 
 using ResetObserver = void (*)(void*) noexcept;
 
+bool EnsureDevice(IDirect3DDevice9* device, ResetObserver beforeReset, bool captureBuffers) noexcept;
 bool InstallDevice(IDirect3DDevice9* device, IDirect3DTexture9* sampleTexture, IDirect3DVertexBuffer9* sampleVertices,
                    IDirect3DIndexBuffer9* sampleIndices, void* context, ResetObserver beforeReset,
                    bool captureBuffers = false) noexcept;
 bool ResetReady() noexcept;
+bool ChainsDeviceHook(void** slot, void* previous) noexcept;
 bool DeviceHooksIntact(IDirect3DDevice9* device) noexcept;
 bool CanWatch(IDirect3DTexture9* texture, IDirect3DVertexBuffer9* vertices, IDirect3DVertexBuffer9* secondStream,
               IDirect3DIndexBuffer9* indices) noexcept;

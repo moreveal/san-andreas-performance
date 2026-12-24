@@ -89,3 +89,23 @@ The saved traces do not record trial phases or rejection reasons. They
 cannot establish that early rejection caused the zero selection counts.
 Synthetic selector tests cover delayed, absent and expensive reuse across
 all nine combinations of pass and cache type.
+
+### Native observer setup
+
+In the last private Native control, packet initialization was unavailable
+with recording requested. Replay and early replay remained blocked. Grass
+was installed with zero selected frames out of 1,020. The trace lacks
+the failed device check and plant counts, so it cannot isolate either veto.
+
+Device validation now checks parent method ownership independently of
+table storage. An unsuccessful packet bootstrap gets one retry before
+presentation binds on the creation thread. Pre-existing unobserved buffers
+remain ineligible. Packet recording remains private and opt-in.
+
+Dense grass can initialize resource observers without a prior world cache
+hit. Actual buffer tables must still match. Presentation accepts a wrapped
+barrier only when the installed SAP observer still calls that exact barrier.
+Benchmark-only markers distinguish setup stages. The isolated Native device
+test covers copied parent tables, invalid methods, pixel equivalence, stream
+restoration and two resets. In-game activation, queue coexistence, DXVK,
+third-party wrappers and performance after these changes are unverified.

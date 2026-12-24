@@ -126,6 +126,15 @@ int main()
     world_packets::device_route::Regions regions;
     D3DCAPS9 caps{};
     REQUIRE(world_packets::device_route::SupportsReplayDevice(device, regions, caps));
+    auto** slots = world_packets::device_route::Methods(device);
+    const auto* owner = regions.Find(slots[6], 1, true);
+    void* copied[17]{};
+    auto** factory = *reinterpret_cast<void***>(api);
+    for (unsigned i = 0; i < 17; ++i)
+        copied[i] = factory[i];
+    REQUIRE(world_packets::device_route::ParentMethodsValid(copied, regions, owner));
+    copied[14] = nullptr;
+    REQUIRE(!world_packets::device_route::ParentMethodsValid(copied, regions, owner));
     for (bool lit : {false,true})
     {
         const auto control=Render(*device,Route::Native,lit);

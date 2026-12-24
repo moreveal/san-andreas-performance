@@ -1979,6 +1979,11 @@ __declspec(naked) void HookLods()
 }
 } // namespace
 
+bool EnsureLayerObservers(IDirect3DDevice9* device) noexcept
+{
+    return assets::EnsureDevice(device, &ResetLayers, false);
+}
+
 void ServiceFrame() noexcept
 {
     static ULONGLONG inactiveSince = 0;

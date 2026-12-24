@@ -2,10 +2,17 @@
 #include "profile.h"
 
 #include "grass.h"
+#ifdef SAP_BENCHMARK
+#include "boot_marker.h"
+#define SAP_GRASS_STAGE(stage) do { static const bool noted = [] { sap_benchmark::BootMarker(stage); return true; }(); (void)noted; } while (0)
+#else
+#define SAP_GRASS_STAGE(stage) ((void)0)
+#endif
 
 #include "performance_mode.h"
 #include "frame_tuning.h"
 #include "world_assets.h"
+#include "world_layer.h"
 #include "world_packets/buffer_capture.h"
 #include "world_packets/device_route.h"
 #include "world_packets/geometry_decode.h"
@@ -339,15 +346,19 @@ bool KnownDevice(IDirect3DDevice9* device) noexcept
         if (!backendDevice || !route::SupportsReplayDevice(backendDevice, memory, caps) ||
             caps.VertexShaderVersion < D3DVS_VERSION(3, 0) || caps.MaxVertexShaderConst < kShaderRegisters)
         {
+            SAP_GRASS_STAGE("grass_device_rejected");
             backendDevice = nullptr;
             retryAt = GetTickCount64() + 2000;
             return false;
         }
     }
     const bool valid =
-        assets::ResetReady() && deviceRoute.CallbacksIdle(memory) && assets::DeviceHooksIntact(backendDevice);
+        assets::ResetReady() && deviceRoute.CallbacksIdle(memory) && world_layer::EnsureLayerObservers(backendDevice);
     if (!valid)
+    {
+        SAP_GRASS_STAGE("grass_observers_unavailable");
         retryAt = GetTickCount64() + 2000;
+    }
     return valid;
 }
 
@@ -639,9 +650,15 @@ void Render(ValidateRenderCode validate) noexcept
     plantCandidates = &candidates;
     auto* device = Game<IDirect3DDevice9*>(0xC97C28);
     IDirect3DVertexShader9* shader = nullptr;
+#ifdef SAP_BENCHMARK
+    SAP_GRASS_STAGE("grass_candidates_checked");
+    if (dense)
+        SAP_GRASS_STAGE("grass_density_reached");
+#endif
     if (dense && device && frame_tuning::Use(frame_tuning::Pass::Grass, frame_tuning::Source::Grass) &&
-        !assets::beforeResourceWrite && KnownDevice(device) && validate() && NativeRenderState(*device))
+        !assets::beforeResourceWrite && validate() && NativeRenderState(*device) && KnownDevice(device))
     {
+        SAP_GRASS_STAGE("grass_device_ready");
         if (!resources)
             resources = new (std::nothrow) ResourceCache;
         if (resources && resources->Begin(backendDevice, assets::HooksIntact()))
@@ -649,6 +666,7 @@ void Render(ValidateRenderCode validate) noexcept
     }
     if (shader)
     {
+        SAP_GRASS_STAGE("grass_shader_ready");
         RenderPass renderPass(*device, *shader);
         pass = &renderPass;
         Native<0x5DBAE0, void>();

@@ -2,6 +2,10 @@
 #include "menu.h"
 #include "profile.h"
 #include "presentation.h"
+#include "world_assets.h"
+#ifdef SAP_PROFILE
+#include "world_packets.h"
+#endif
 #include "world_packets/buffer_capture.h"
 #ifdef SAP_BENCHMARK
 #include "benchmark_runtime.h"
@@ -242,8 +246,11 @@ const std::array barriers{
 
 bool BarriersIntact(void** table) noexcept
 {
-    return table && std::all_of(barriers.begin(), barriers.end(),
-                                [table](const SlotHook& slot) { return table[slot.index] == slot.hook; });
+    // A later resource observer can wrap our barrier. Verify both links.
+    return table && std::all_of(barriers.begin(), barriers.end(), [table](const SlotHook& slot) {
+        return table[slot.index] == slot.hook ||
+               world_layer::assets::ChainsDeviceHook(table + slot.index, slot.hook);
+    });
 }
 
 bool InstallBarriers(void** table, HMODULE driver) noexcept
@@ -406,6 +413,9 @@ BOOL ShowRaster(const ShowHook& hook, void* raster, int display, char flags) noe
     if (GetCurrentThreadId() != creationThread.load(std::memory_order_relaxed))
         return hook.get_trampoline()(raster, display, flags);
     auto* device = Game<IDirect3DDevice9*>(kDevice);
+#ifdef SAP_PROFILE
+    world_packets::RetryDevice(device);
+#endif
     const auto& settings = Game<D3DPRESENT_PARAMETERS>(kParameters);
     if (queue.device)
     {
