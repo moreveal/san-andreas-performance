@@ -286,12 +286,14 @@ void Panel()
 #ifdef SAP_PROFILE
     text(288,19,"DEV",regular,amber);
 #endif
+    constexpr float languageWidth=46;
     for (int i=0; i<2; ++i)
     {
-        const float x=languages+48.f*i;
-        const bool over=hit(x,12,46,34), selected=russian==(i==0);
-        if(selected || over) box(x,12,x+46,46,selected?IM_COL32(32,71,69,255):card,8);
-        text(x+11,19,i==0?"RU":"EN",regular,selected?mint:fg);
+        const float x=languages+(languageWidth+2)*i;
+        const char* label=i==0?"RU":"EN";
+        const bool over=hit(x,12,languageWidth,34), selected=russian==(i==0);
+        if(selected || over) box(x,12,x+languageWidth,46,selected?IM_COL32(32,71,69,255):card,8);
+        text(x+(languageWidth-width(label,regular))/2,19,label,regular,selected?mint:fg);
         if(over && click) SelectLanguage(i==0);
     }
 #ifndef SAP_PROFILE
