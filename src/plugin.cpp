@@ -509,7 +509,7 @@ bool __cdecl ProcessHook(void* camera) noexcept
 {
     const auto original = reinterpret_cast<Process>(imageBase + kProcessRva);
     ValidateShadowEdges();
-    if (!performance::IsEnabled() || !performance::InForeground() || !edgeCompatible || frame)
+    if (!performance::IsEnabled() || !performance::InForeground() || !features::Allowed(features::Workers) || !edgeCompatible || frame)
         return original(camera);
 
     InitOnceExecuteOnce(&workerSetup, ConfigureWorkers, nullptr, nullptr);
@@ -619,6 +619,13 @@ void __cdecl ServiceFrame() noexcept
     sap_profile::Begin(profileModule, performance::InForeground() && !sap_menu::open, performance::IsEnabled(),
                        params->BackBufferWidth, params->BackBufferHeight, *reinterpret_cast<int*>(0xB76844),
                        *reinterpret_cast<int*>(0xB76840), 0);
+    auto& frameStats = sap_profile::current;
+    if (frameStats.recording)
+    {
+        frameStats.gameFrame = *reinterpret_cast<const unsigned*>(0xB7CB4C);
+        std::memcpy(frameStats.camera, reinterpret_cast<const void*>(0xB76870), sizeof(frameStats.camera));
+        frameStats.heading = *reinterpret_cast<const float*>(0xB7684C);
+    }
     SAP_TIME(Service);
 #endif
     if (audioModule && performance::InForeground())
@@ -712,8 +719,9 @@ enum : unsigned
 
 bool __cdecl SortSampObjects(const std::uint32_t* distances, void** objects, unsigned count) noexcept
 {
+    SAP_TRACE_ADD(sortObjects, count);
     using samp_objects::maxObjects;
-    if (count < kSampSortMinimum || count > maxObjects)
+    if (!features::Allowed(features::Objects) || count < kSampSortMinimum || count > maxObjects)
         return false;
 
     std::array<std::uint64_t, maxObjects> keys;
@@ -1209,7 +1217,7 @@ void __cdecl EmitRainAtStockRate() noexcept
     constexpr auto native = 0x72A9A0;
     static weather::EmissionClock emission;
     static bool ownsTiming = true;
-    if (!performance::IsEnabled() || !ownsTiming)
+    if (!performance::IsEnabled() || !ownsTiming || !features::Allowed(features::Rain))
         emission.Reset();
     else
     {

@@ -56,7 +56,7 @@ class AlphaIndex
   public:
     Link* Find(List& list, const RenderItem& item) noexcept
     {
-        if (!performance::IsEnabled())
+        if (!performance::IsEnabled() || !features::Allowed(features::AlphaSort))
             return UseNative();
 
         Link* const head = list.usedHead.next;

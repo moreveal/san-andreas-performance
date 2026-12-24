@@ -105,7 +105,7 @@ void Blend(const Endpoints& data, Weights<Single> weights) noexcept
 bool __cdecl TryBlend(unsigned char* out, const unsigned char* a, const unsigned char* b, unsigned vertices,
                       float alpha, float inverse) noexcept
 {
-    if (!compatible.load(std::memory_order_relaxed) || !vertices || vertices > 65536 || !out || !a || !b)
+    if (!features::Allowed(features::Prelight) || !compatible.load(std::memory_order_relaxed) || !vertices || vertices > 65536 || !out || !a || !b)
         return false;
     const unsigned bytes = vertices * 4;
     if (PartiallyOverlaps(out, a, bytes) || PartiallyOverlaps(out, b, bytes))

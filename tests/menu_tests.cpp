@@ -210,6 +210,20 @@ int main()
     mouse(200,362,false);
     mouse(545,128,true);
 #else
+    if (sap_menu::recording.load()) return 40;
+    mouse(200, 425, true);
+    mouse(200, 425, false);
+    if (!sap_menu::recording.load()) return 41;
+    mouse(200, 425, true);
+    mouse(200, 425, false);
+    if (sap_menu::recording.load()) return 42;
+    features::Set(features::Visible);
+    mouse(380,238,true);
+    mouse(380,238,false);
+    if (features::Allowed(features::Visible)) return 43;
+    mouse(380,238,true);
+    mouse(380,238,false);
+    if (!features::Allowed(features::Visible)) return 44;
     for (bool ru : {true,false})
     {
         const float button = ru ? 487.f : 528.f;

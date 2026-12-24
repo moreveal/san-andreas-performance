@@ -381,12 +381,11 @@ void Panel()
     }
     text(32,273,tr("До 8 секунд","Up to 8 sec"),regular,muted);
     right(223,273,tr("Игра","Game"),mint);
-    unsigned connected=0, used=0;
+    unsigned connected=0;
     for(unsigned i=0;i<Count;++i)
     {
         const auto st=Get(static_cast<Id>(i));
         connected+=st==Installed || st==Used;
-        used+=st==Used;
     }
     box(18,318,238,431,card,10);
     text(32,330,tr("Подключено","Installed"),regular,muted);
@@ -394,9 +393,12 @@ void Panel()
     right(223,330,str,fg);
     box(32,359,223,365,edge,3);
     if(connected) box(32,359,32+191.f*connected/Count,365,mint,3);
-    text(32,382,tr("Подтверждено","Used"),regular,muted);
-    sprintf_s(str,"%u",used);
-    right(223,382,str,mint);
+    const bool recordHover=hit(26,375,204,46);
+    if(click && recordHover) recording.store(!recording.load());
+    const bool rec=recording.load();
+    box(26,375,230,421,recordHover?edge:IM_COL32(16,24,36,255),8);
+    d->AddCircleFilled(pt(43,398),5*s,rec?IM_COL32(255,98,98,255):mint);
+    text(56,387,rec?tr("Остановить","Stop recording"):tr("Начать запись","Start recording"),bold,fg);
     box(254,62,674,105,card,10);
     for(unsigned i=0;i<4;++i)
     {
@@ -414,20 +416,36 @@ void Panel()
     for(unsigned i=0;i<8;++i)
     {
         const unsigned id=page*8+i;
-        const auto st=Get(static_cast<Id>(id));
+        const auto feature=static_cast<Id>(id);
+        const auto state=Get(feature);
+        const bool canToggle=(switches & Bit(feature)) && (state==Installed || state==Used || !Allowed(feature));
         const float y=115+39.f*i;
         if(hit(254,y,420,39))
         {
             hovered=id;
+            if(click && canToggle) Toggle(feature);
             box(254,y,674,y+39,card,6);
         }
         if(i) d->AddLine(pt(263,y),pt(664,y),edge);
         text(263,y+9,names[id],regular,fg);
+        const auto st=Allowed(feature)?state:Disabled;
         const auto color=st==Used?mint:st==Installed?blue:st==Missing||st==Unavailable?amber:muted;
         right(665,y+9,stateLabels[st],color);
-        d->AddCircleFilled(pt(655-width(stateLabels[st],regular),y+20),3*s,color);
+        const float mark=655-width(stateLabels[st],regular);
+        if(canToggle)
+        {
+            box(mark-14,y+13,mark+3,y+26,Allowed(feature)?mint:muted,6);
+            d->AddCircleFilled(pt(mark-(Allowed(feature)?3.f:8.f),y+19.5f),4*s,card);
+        }
+        else d->AddCircleFilled(pt(mark,y+20),3*s,color);
     }
     d->AddLine(pt(20,442),pt(672,442),edge);
+    if(recordHover)
+    {
+        text(22,456,tr("CSV в Документах / GTA San Andreas User Files / SAP",
+                       "CSV in Documents / GTA San Andreas User Files / SAP"),regular,muted);
+        return;
+    }
     if (hit(18,132,220,174))
     {
         const auto* tip=tr("FPS игры. Генерация кадров недоступна, пока сцена и интерфейс выводятся вместе.",
@@ -504,8 +522,9 @@ void Panel()
         return;
     }
     const int status=logging.load();
-    right(668,456,status<0?tr("Ошибка CSV","CSV error"):status==2?tr("CSV в %TEMP%  /  Пауза","CSV in %TEMP%  /  Paused"):
-          status==1?tr("CSV рядом с ASI  /  Пауза","CSV by ASI  /  Paused"):tr("CSV  /  Пауза","CSV  /  Paused"),status<0?amber:muted);
+    right(668,456,status<0?tr("Ошибка CSV","CSV error"):status==2?"CSV / %TEMP%":
+          rec?tr("Запись на паузе","Recording paused"):status==1?tr("CSV сохранён","CSV saved"):
+          tr("Запись выкл.","Recording off"),status<0?amber:muted);
 #endif
 #endif
 }

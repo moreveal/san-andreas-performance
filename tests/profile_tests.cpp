@@ -1,5 +1,7 @@
 #include "profile.h"
 #include "features.h"
+#include "menu.h"
+#include <shlobj.h>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
@@ -7,12 +9,17 @@
 int main()
 {
     using namespace sap_profile;
+    Begin(nullptr, true, true, 1920, 1080, 32, 4, 1);
+    if (owner.load() || current.recording) return 3;
+    sap_menu::recording = true;
     features::Set(features::Assets,features::Used);
     // A real worker writes two disjoint windows. The transition interval
     // and the background interval must not contribute to either row.
     for (int i = 0; i <= 256; ++i)
     {
         Begin(nullptr, true, true, 1920, 1080, 32, 4, 1);
+        current.gameFrame = i;
+        current.camera[0] = 123.5f;
         SAP_EVENT(Trial);
         SAP_COUNT(Ranges);
         SAP_COUNT(Early);
@@ -21,18 +28,20 @@ int main()
     }
     Begin(nullptr, false, true, 1920, 1080, 32, 4, 0);
     Sleep(200);
+    features::Toggle(features::Text);
     for (int i = 0; i <= 256; ++i)
     {
         Begin(nullptr, true, false, 1280, 720, 16, 5, 0);
         const auto start = Now();
         while (Now() == start) YieldProcessor();
     }
-    Begin(nullptr, true, true, 1280, 720, 16, 5, 0);
+    sap_menu::recording = false;
+    Begin(nullptr, true, false, 1280, 720, 16, 5, 0);
+    if (current.recording) return 4;
     wchar_t path[MAX_PATH], pattern[MAX_PATH];
-    if (!GetModuleFileNameW(nullptr, path, MAX_PATH))
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_PERSONAL, nullptr, SHGFP_TYPE_CURRENT, path)))
         return 1;
-    auto* leaf = wcsrchr(path, L'\\') + 1;
-    *leaf = 0;
+    wcscat_s(path, L"\\GTA San Andreas User Files\\SAP\\");
     swprintf_s(pattern, L"%lsSAP-*-%lu.csv", path, GetCurrentProcessId());
     for (int attempt = 0; attempt < 50; ++attempt)
     {
@@ -55,8 +64,24 @@ int main()
                   strstr(second, ",16.00,5.00,") && strstr(first, ",100.00,") &&
                   strstr(first, ",1.0000,0.0000,0.0000,1.0000,");
         fclose(file);
-        if (ok)
+        if (!ok || !strstr(header, "disabled_mask,low_1_fps") || !strstr(second, "text ")) continue;
+        wchar_t frames[MAX_PATH];
+        swprintf_s(frames, L"%.*ls-frames.csv", int(wcslen(csv)-4), csv);
+        if (_wfopen_s(&file, frames, L"r")) continue;
+        unsigned lines = 0;
+        while (fgets(first, sizeof first, file))
+        {
+            if (lines == 1 && !strstr(first, ",123.500,")) return 5;
+            if (lines == 257 && !strstr(first, ",0x01000000,")) return 6;
+            ++lines;
+        }
+        fclose(file);
+        if (lines == 513)
+        {
+            DeleteFileW(csv);
+            DeleteFileW(frames);
             return 0;
+        }
     }
     return 2;
 }

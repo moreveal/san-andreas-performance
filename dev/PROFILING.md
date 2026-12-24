@@ -4,10 +4,17 @@ Use the usual Win32 configuration with -DSAP_PROFILE=ON. The option defaults to 
 This build stays loaded until process exit so a background CSV writer cannot run in an unloaded ASI.
 Install only one copy. Keep the existing INI and D3D9 backend.
 
-The first focused frames start SAP-YYYYMMDD-HHMMSS-PID.csv next to the ASI, with
-the Windows temporary directory as a fallback. No network upload, player names,
-chat contents or server addresses are collected. Allow two seconds before exiting.
-A partial final window can be lost. Ctrl+F12 opens the status menu and pauses capture until closed. Use the switch inside the menu to change mode. The world_install, contract_address and packet_install fields record world installation, the first failing compatibility check in hex, and packet bootstrap installation.
+## Recording in game
+
+Open **Ctrl+F12**, click **Start recording**, close the menu and play. Click a row with a switch to change just that optimization for the current process. The master switch remains independent. Menu time and time outside the game are excluded. Resume play after each change. Click **Stop recording** and allow two seconds for the background writer before quitting.
+
+The DEV build saves two CSV files per process under **Documents / GTA San Andreas User Files / SAP**. If the directory is unavailable it uses the Windows temporary directory. Capture starts off. There is no network upload, video, audio, screen capture, chat, player name or server address in these files.
+
+- `SAP-YYYYMMDD-HHMMSS-PID.csv` contains window summaries, disabled feature names, hook status and timing samples. A blank 1% low means fewer than 100 intervals in that window.
+- `SAP-YYYYMMDD-HHMMSS-PID-frames.csv` preserves frame order, game frame number, resolution, camera position and heading, near and LOD list sizes, observed SA-MP object sort items, attachment queries, font calls and cache hits. These are counts at instrumented sites. They cannot establish how many players were visible. CPU timers are sampled on roughly one frame in eight. Empty timing fields mean the frame was unsampled.
+- Match rows by segment and disabled mask. Each resumed interval starts a new segment. For a route, compute percentiles from frame_ms and divide 1000 by the mean of the slowest 1% of intervals, rounding the count up. Check dropped frames and compare segments with similar camera paths and scene counts.
+
+The world_install, contract_address and packet_install fields record world installation, the first failing compatibility check in hex, and packet bootstrap installation.
 
 Each status_* field captures the component state when the row was queued. The 32 entries include the GTA mouse adapter and presentation support. Do not equate this count with FPS gain. The master on column is independent. A connected component can fall back to stock per object or frame.
 

@@ -1,4 +1,5 @@
 #include "profile.h"
+#include "features.h"
 #include "menu.h"
 #include "frame_tuning.h"
 #include "performance_mode.h"
@@ -10,6 +11,18 @@ namespace frame_tuning
 {
 namespace
 {
+bool Allowed(Pass pass) noexcept
+{
+#ifdef SAP_PROFILE
+    constexpr features::Id ids[] = {features::Visible, features::Lod, features::Alpha, features::Grass,
+        features::Stencil, features::Visible, features::Lod, features::Alpha, features::Packed};
+    static_assert(std::size(ids) == static_cast<unsigned>(Pass::Count));
+    return features::Allowed(ids[static_cast<unsigned>(pass)]);
+#else
+    (void)pass;
+    return true;
+#endif
+}
 Selector selection;
 bool sampling = false;
 
@@ -71,12 +84,12 @@ bool PacketsIdle() noexcept
 
 bool MayProbe(Pass pass) noexcept
 {
-    return !sampling || selection.MayProbe(pass);
+    return Allowed(pass) && (!sampling || selection.MayProbe(pass));
 }
 
 bool Keeping(Pass pass) noexcept
 {
-    return selection.Keeping(pass);
+    return Allowed(pass) && selection.Keeping(pass);
 }
 
 void Reused(Pass pass, Source source) noexcept
@@ -87,6 +100,7 @@ void Reused(Pass pass, Source source) noexcept
 
 bool Use(Pass pass, Source source) noexcept
 {
+    if (!Allowed(pass)) return false;
     const bool preview = sap_menu::open && performance::IsEnabled() && performance::InForeground() &&
                          performance::HasCacheHeadroom();
     const bool use = sampling ? selection.Use(pass, source) : preview ? selection.Stable(pass) : pass == Pass::Stencil;

@@ -1,4 +1,5 @@
 #include "features.h"
+#include "profile.h"
 #include "samp_objects.h"
 #include "attachment_mask.h"
 #include "performance_mode.h"
@@ -54,7 +55,8 @@ __forceinline const void* FindOnActor(const void* actor, const void* entity) noe
 
 const void* FindAttachment(const LookupHook& hook, const void* pool, const void* entity) noexcept
 {
-    if (!performance::IsEnabled())
+    SAP_TRACE_ADD(attachmentQueries, 1);
+    if (!performance::IsEnabled() || !features::Allowed(features::Attach))
         return hook.get_trampoline()(pool, entity);
 
     // Preserve native precedence while reading every candidate from the live pools.

@@ -131,6 +131,8 @@ bool LocatePool() noexcept
 
 std::uint32_t __cdecl FindStaticShadowSlot(std::uint32_t id) noexcept
 {
+    if (!features::Allowed(features::StaticSlots))
+        return unknownPool;
     const auto address = reinterpret_cast<std::uintptr_t>(slots);
     if (Read<std::uintptr_t>(0x70BB28) != address || Read<std::uintptr_t>(0x70BB30) != address + 4 ||
         (dynamicCapacity ? *dynamicCapacity != initialCapacity : Read<std::uint8_t>(0x70BB40) != stockCapacity))

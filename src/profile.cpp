@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <cwchar>
+#include <shlobj.h>
+#include <numeric>
 
 namespace sap_profile
 {
@@ -13,17 +15,37 @@ namespace
 long long frequency, previous, origin;
 unsigned randomState = 1729;
 wchar_t file[MAX_PATH], fallback[MAX_PATH];
+unsigned segment{};
+struct Sample
+{
+    long long ticks;
+    unsigned frame, nearby, lods, paths, objects, attachments, text, hits;
+    float x, y, z, heading;
+    bool detailed;
+    long long service, visible, lod, alpha, grass, stencil, textTime, show, wait;
+};
 std::atomic<bool> busy{};
 struct Window
 {
     Frame totals{};
     unsigned char status[features::Count]{};
     long long times[8192];
+    Sample rows[8192];
+    unsigned run{}, over16{}, over33{}, over50{};
     unsigned frames{}, samples{}, slow{}, stalls{}, dropped{};
     double end{};
     void Add(const Frame& f)
     {
+        rows[frames] = {f.ticks, f.gameFrame, f.nearby, f.distant, f.paths, f.sortObjects,
+            f.attachmentQueries, f.textDraws, f.textReuses, f.camera[0], f.camera[1], f.camera[2], f.heading,
+            f.detailed, f.value[Service], f.value[Visible], f.value[Lod], f.value[Alpha], f.value[Grass],
+            f.value[Stencil], f.value[Text], f.value[Show], f.value[Wait]};
         times[frames++] = f.ticks;
+        totals.disabled = f.disabled;
+        run = segment;
+        over16 += f.ticks * 100000 > frequency * 1667;
+        over33 += f.ticks * 100000 > frequency * 3333;
+        over50 += f.ticks * 1000 > frequency * 50;
         for (unsigned i = 0; i < Events; ++i)
             totals.event[i] += f.event[i];
         totals.ticks += f.ticks;
@@ -52,6 +74,42 @@ constexpr char header[] =
     "text_calls,text_hits,show_calls,drain_calls,world_pct,lod_pct,alpha_pct,grass_pct,stencil_pct,"
     "world_early_pct,lod_early_pct,alpha_early_pct,packed_pct,world_install,contract_address,packet_install";
 
+// Keep frame order separate from the sorted percentile scratch. No disk
+// access or number formatting takes place on the render thread.
+bool SaveFrames(const wchar_t* summary, const Window& w)
+{
+    wchar_t path[MAX_PATH]{};
+    if (swprintf_s(path, L"%.*ls-frames.csv", int(wcslen(summary) - 4), summary) < 0)
+        return false;
+    FILE* out{};
+    if (_wfopen_s(&out, path, L"a"))
+        return false;
+    char buffer[32768];
+    std::setvbuf(out, buffer, _IOFBF, sizeof(buffer));
+    std::fseek(out, 0, SEEK_END);
+    if (!std::ftell(out))
+        std::fputs("segment,window_end_s,game_frame,frame_ms,on,disabled_mask,width,height,nearby,lods,"
+                   "camera_x,camera_y,camera_z,heading,paths,sort_items,attachment_queries,text_calls,text_hits,"
+                   "sampled,service_us,visible_us,lod_us,alpha_us,grass_us,stencil_us,text_us,show_us,drain_us\n", out);
+    const auto& t = w.totals;
+    for (unsigned i = 0; i < w.frames; ++i)
+    {
+        const auto& r = w.rows[i];
+        std::fprintf(out, "%u,%.6f,%u,%.6f,%d,0x%08X,%u,%u,%u,%u,%.3f,%.3f,%.3f,%.5f,%u,%u,%u,%u,%u,%d",
+                     w.run, w.end, r.frame, r.ticks * 1000.0 / frequency, int(t.on), t.disabled, t.width,
+                     t.height, r.nearby, r.lods, r.x, r.y, r.z, r.heading, r.paths, r.objects, r.attachments,
+                     r.text, r.hits, int(r.detailed));
+        if (r.detailed)
+            for (auto v : {r.service, r.visible, r.lod, r.alpha, r.grass, r.stencil, r.textTime, r.show, r.wait})
+                std::fprintf(out, ",%.3f", v * 1e6 / frequency);
+        else
+            std::fputs(",,,,,,,,,", out);
+        std::fputc('\n', out);
+    }
+    const bool ok = !std::ferror(out);
+    return std::fclose(out) == 0 && ok;
+}
+
 DWORD WINAPI Save(void* arg)
 {
     auto& w = *static_cast<Window*>(arg);
@@ -60,7 +118,7 @@ DWORD WINAPI Save(void* arg)
     const auto percentile = [&](unsigned p) { return w.times[(w.frames*p-1)/100] * 1000.0 / frequency; };
     const double seconds = double(t.ticks) / frequency;
     FILE* out = nullptr;
-    const bool useTemp = _wfopen_s(&out, file, L"a") != 0;
+    const bool useTemp = !file[0] || _wfopen_s(&out, file, L"a") != 0;
     if (useTemp && fallback[0])
         _wfopen_s(&out, fallback, L"a");
     if (out)
@@ -74,7 +132,7 @@ DWORD WINAPI Save(void* arg)
             std::fputs(",asset_reason,asset_destination,asset_mask,asset_page,"
                        "trials,skip_size,skip_device,skip_loop,skip_contract,skip_pipeline,skip_scene,"
                        "skip_object,skip_material,eligible_objects,short_runs,accepted_runs,begin_total,"
-                       "skip_state,stock_total,capture_total,matched_total,normal_total,early_total,no_recorder,reset_pending,callbacks_busy,route_lost\n", out);
+                       "skip_state,stock_total,capture_total,matched_total,normal_total,early_total,no_recorder,reset_pending,callbacks_busy,route_lost,segment,disabled_mask,low_1_fps,over16_67,over33_33,over50,disabled_features\n", out);
         }
         std::fprintf(out, "%.3f,%d,%u,%u,%u,%.6f,%.2f,%.4f,%.4f,%.4f,%.4f,%u,%u,%.2f,%.2f,%u,%u",
                      w.end, int(t.on), t.width, t.height, w.frames, seconds, w.frames/seconds,
@@ -95,9 +153,18 @@ DWORD WINAPI Save(void* arg)
                      report.mismatches, report.protection);
         for (auto value : t.event)
             std::fprintf(out, ",%u", value);
+        const unsigned slowest = (w.frames + 99) / 100;
+        const auto tail = std::accumulate(w.times + w.frames - slowest, w.times + w.frames, 0LL);
+        std::fprintf(out, ",%u,0x%08X,", w.run, t.disabled);
+        if (w.frames >= 100)
+            std::fprintf(out, "%.2f", double(frequency) * slowest / tail);
+        std::fprintf(out, ",%u,%u,%u,", w.over16, w.over33, w.over50);
+        for (unsigned i = 0; i < features::Count; ++i)
+            if (t.disabled & (1u << i))
+                std::fprintf(out, "%s ", features::keys[i]);
         std::fputc('\n', out);
         const bool ok = !std::ferror(out);
-        const bool saved = std::fclose(out) == 0 && ok;
+        const bool saved = std::fclose(out) == 0 && ok && SaveFrames(useTemp ? fallback : file, w);
         sap_menu::logging.store(saved ? (useTemp ? 2 : 1) : -1);
     }
     else
@@ -128,7 +195,7 @@ void Publish(long long now)
     w.dropped += w.frames;
 }
 
-bool Init(HMODULE module)
+bool Init()
 {
     LARGE_INTEGER hz{};
     if (!QueryPerformanceFrequency(&hz) || !hz.QuadPart)
@@ -140,21 +207,22 @@ bool Init(HMODULE module)
     swprintf_s(leaf, L"SAP-%04u%02u%02u-%02u%02u%02u-%lu.csv", time.wYear, time.wMonth, time.wDay,
                time.wHour, time.wMinute, time.wSecond, GetCurrentProcessId());
     WideCharToMultiByte(CP_UTF8, 0, leaf, -1, sap_menu::filename, 80, nullptr, nullptr);
-    const auto length = GetModuleFileNameW(module, file, MAX_PATH);
-    auto* slash = length && length < MAX_PATH ? std::wcsrchr(file, L'\\') : nullptr;
+    wchar_t directory[MAX_PATH]{};
+    constexpr wchar_t suffix[] = L"\\GTA San Andreas User Files\\SAP";
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_PERSONAL, nullptr, SHGFP_TYPE_CURRENT, directory)) &&
+        wcslen(directory) + std::size(suffix) + wcslen(leaf) + 10 < MAX_PATH)
+    {
+        wcscat_s(directory, suffix);
+        const auto result = SHCreateDirectoryExW(nullptr, directory, nullptr);
+        if (result == ERROR_SUCCESS || result == ERROR_ALREADY_EXISTS)
+            swprintf_s(file, L"%ls\\%ls", directory, leaf);
+    }
     const auto temp = GetTempPathW(MAX_PATH, fallback);
-    if (temp && temp + wcslen(leaf) < MAX_PATH)
+    if (temp && temp + wcslen(leaf) + 10 < MAX_PATH)
         wcscat_s(fallback, leaf);
     else
         fallback[0] = 0;
-    if (slash && slash - file + 1 + wcslen(leaf) < MAX_PATH)
-    {
-        slash[1] = 0;
-        wcscat_s(file, leaf);
-    }
-    else if (fallback[0])
-        wcscpy_s(file, fallback);
-    else
+    if (!file[0] && !fallback[0])
         return false;
     // A queued writer can outlive an ASI loader's last reference.
     HMODULE pinned{};
@@ -163,10 +231,13 @@ bool Init(HMODULE module)
 }
 } // namespace
 
-void Begin(HMODULE module, bool focused, bool on, unsigned width, unsigned height, int nearCount, int farCount,
+void Begin(HMODULE, bool focused, bool on, unsigned width, unsigned height, int nearCount, int farCount,
            unsigned paths) noexcept
 {
-    static const bool ready = Init(module);
+    const bool requested = sap_menu::recording.load(std::memory_order_relaxed);
+    if (!requested && !previous)
+        return;
+    static const bool ready = Init();
     if (!ready)
     {
         sap_menu::logging.store(-1);
@@ -179,8 +250,9 @@ void Begin(HMODULE module, bool focused, bool on, unsigned width, unsigned heigh
     const auto now = Now();
     if (!origin)
         origin = now;
-    const bool running = focused;
-    const bool changed = !running || current.on != on || width != current.width || height != current.height;
+    const bool running = requested && focused;
+    const auto disabled = features::disabledMask.load(std::memory_order_relaxed);
+    const bool changed = !running || current.disabled != disabled || current.on != on || width != current.width || height != current.height;
     auto& w = windows[slot];
     if (previous && !changed && now > previous && now - previous < frequency * 5)
     {
@@ -194,15 +266,20 @@ void Begin(HMODULE module, bool focused, bool on, unsigned width, unsigned heigh
         Publish(now);
         auto& next = windows[slot];
         next.totals = {};
+        next.over16 = next.over33 = next.over50 = 0;
         next.frames = next.samples = next.slow = next.stalls = 0;
         if (&next != &w)
             next.dropped = 0;
         for (auto& count : passFrames[slot])
             count = 0;
     }
+    if (running && (!previous || changed))
+        ++segment;
     previous = running ? now : 0;
     current = {};
     current.on = on;
+    current.disabled = disabled;
+    current.recording = running;
     current.width = width;
     current.height = height;
     current.paths = paths;

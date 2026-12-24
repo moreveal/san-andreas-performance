@@ -10,6 +10,7 @@ inline std::atomic<unsigned> earlyChanged{};
 inline std::atomic<bool> matrixUsed{}, bonesUsed{}, meshReuse{};
 inline const char* world = "not_installed";
 #ifdef SAP_PROFILE
+inline std::atomic<bool> recording{};
 inline std::atomic<int> logging{};
 inline char filename[80]{};
 #endif

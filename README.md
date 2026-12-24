@@ -36,7 +36,7 @@ Drag the header to move the menu. SAP follows the Windows display language when 
 4. **Make one ASI enough.** Keep the menu compact and let SAP choose rendering paths automatically. It compares frame times at different scene densities and retries inconclusive comparisons later.
 5. **Keep the code small.** Prefer the simplest change that delivers a repeatable improvement. Retire experiments that cost more than they save.
 
-The public ASI excludes the profiler, experimental packet renderer. When the game continues running in the background, SAP limits it to about 60 FPS.
+The public ASI excludes the profiler and experimental packet renderer. When the game continues running in the background, SAP limits it to about 60 FPS.
 
 ## Performance
 

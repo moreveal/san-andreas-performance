@@ -369,9 +369,10 @@ int CachedDraw(DrawTextMethod<Char> native, Font* font, Sprite* sprite, const Ch
 {
     SAP_TIME(Text);
     SAP_COUNT(TextCalls);
+    SAP_TRACE_ADD(textDraws, 1);
     const auto original = [&] { return native(font, sprite, text, length, rect, flags, color); };
     const bool measure = (flags & DT_CALCRECT) != 0;
-    if (!performance::IsEnabled() || insideHook || !sampImage.Contains(caller) || !text || !rect ||
+    if (!performance::IsEnabled() || !features::Allowed(features::Text) || insideHook || !sampImage.Contains(caller) || !text || !rect ||
         (flags & DT_MODIFYSTRING) != 0 || !StableRect(*rect) || ((sprite == nullptr) != measure) ||
         (!measure && (color >> 24) == 0))
         return original();
@@ -416,6 +417,7 @@ int CachedDraw(DrawTextMethod<Char> native, Font* font, Sprite* sprite, const Ch
         std::memcmp(&hit.keyRect, &key, sizeof(RECT)) == 0 && std::string_view(hit.text) == bytes)
     {
         SAP_COUNT(TextHits);
+        SAP_TRACE_ADD(textReuses, 1);
         features::UsedOnce(features::Text);
         for (const auto& glyph : hit.glyphs)
         {

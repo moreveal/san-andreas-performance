@@ -16,7 +16,9 @@ struct Frame
     long long value[Count]{};
     long long ticks{};
     unsigned width{}, height{}, nearby{}, distant{}, paths{};
-    bool on{}, detailed{};
+    unsigned disabled{}, gameFrame{}, sortObjects{}, attachmentQueries{}, textDraws{}, textReuses{};
+    float camera[3]{}, heading{};
+    bool on{}, detailed{}, recording{};
 };
 inline Frame current;
 inline std::atomic<DWORD> owner{};
@@ -40,10 +42,12 @@ struct Timer
 void Begin(HMODULE module, bool focused, bool on, unsigned width, unsigned height, int nearCount, int farCount,
            unsigned paths) noexcept;
 }
+#define SAP_TRACE_ADD(field, amount) do { if (sap_profile::current.recording && sap_profile::owner.load(std::memory_order_relaxed) == GetCurrentThreadId()) sap_profile::current.field += (amount); } while (0)
 #define SAP_EVENT(name) do { ++sap_profile::current.event[sap_profile::name]; } while (0)
 #define SAP_TIME(name) sap_profile::Timer timer##name(sap_profile::name)
 #define SAP_COUNT(name) do { if (sap_profile::Active()) ++sap_profile::current.value[sap_profile::name]; } while (0)
 #else
+#define SAP_TRACE_ADD(field, amount) ((void)0)
 #define SAP_EVENT(name) ((void)0)
 #define SAP_TIME(name) ((void)0)
 #define SAP_COUNT(name) ((void)0)
