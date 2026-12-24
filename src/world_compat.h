@@ -27,6 +27,16 @@ inline bool ReadableImage(const MEMORY_BASIC_INFORMATION& page, std::uintptr_t a
            (!executable && (access == PAGE_READONLY || access == PAGE_READWRITE || access == PAGE_WRITECOPY));
 }
 
+// Only accept the original direct observer while reusing tracked resources.
+// If another ASI changes it later, leave its bytes untouched.
+inline bool ObserverIntact(const std::uint8_t* entry, std::uintptr_t observer) noexcept
+{
+    if (entry[0] != 0xE9) return false;
+    std::int32_t displacement{};
+    std::memcpy(&displacement, entry + 1, sizeof(displacement));
+    return reinterpret_cast<std::uintptr_t>(entry) + 5 + displacement == observer;
+}
+
 // For a 5-byte entry detour, prove that all remaining bytes match the
 // stock body. This describes a chain candidate, not an arbitrary replacement.
 inline std::uintptr_t PriorJump(const std::uint8_t* entry, unsigned size, const std::uint8_t (&prefix)[5],

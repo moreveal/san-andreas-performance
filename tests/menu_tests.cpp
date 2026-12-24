@@ -1,3 +1,4 @@
+#include "stencil_d3d9.h"
 #include "menu_mouse.h"
 #include "features.h"
 #include <cstdio>
@@ -9,6 +10,62 @@ namespace performance
 {
 volatile long enabled = 1;
 bool InForeground() noexcept { return true; }
+}
+
+// Simulate a neighboring overlay changing its resources and render states
+// on both sides of SAP, including a device reset with the menu open.
+bool TestOverlay(IDirect3DDevice9& device, D3DPRESENT_PARAMETERS& params)
+{
+    D3DCAPS9 caps{};
+    if (FAILED(device.GetDeviceCaps(&caps))) return false;
+    const bool supported = (caps.StencilCaps & D3DSTENCILCAPS_TWOSIDED) != 0;
+    unsigned activated = 0;
+    sap_menu::open = true;
+    for (unsigned i=0; i<24; ++i)
+    {
+        IDirect3DTexture9* texture{};
+        IDirect3DVertexBuffer9* stream{};
+        if (FAILED(device.CreateTexture(16, 16, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &texture, nullptr)) ||
+            FAILED(device.CreateVertexBuffer(256, D3DUSAGE_WRITEONLY | D3DUSAGE_DYNAMIC,
+                                              0, D3DPOOL_DEFAULT, &stream, nullptr))) return false;
+        void* data{};
+        D3DLOCKED_RECT pixels{};
+        if (FAILED(stream->Lock(0, 256, &data, D3DLOCK_DISCARD))) return false;
+        std::memset(data, i, 256);
+        if (FAILED(stream->Unlock()) || FAILED(texture->LockRect(0, &pixels, nullptr, 0))) return false;
+        std::memset(pixels.pBits, 255-i, 64);
+        if (FAILED(texture->UnlockRect(0)) || FAILED(device.SetTexture(0, texture)) ||
+            FAILED(device.SetStreamSource(0, stream, 0, 16))) return false;
+        const DWORD cull = i%3==0 ? D3DCULL_NONE : i%3==1 ? D3DCULL_CW : D3DCULL_CCW;
+        if (FAILED(device.SetRenderState(D3DRS_CULLMODE, cull)) ||
+            FAILED(device.SetRenderState(D3DRS_STENCILZFAIL, D3DSTENCILOP_INCR))) return false;
+        {
+            stencil::TwoSidedStencil state(device);
+            const bool enabled = state.Enable();
+            if (enabled != (supported && cull != D3DCULL_NONE)) return false;
+            activated += enabled;
+        }
+        sap_menu::Draw(&device);
+        DWORD actual{}, op{}, two{};
+        IDirect3DBaseTexture9* bound{};
+        IDirect3DVertexBuffer9* buffer{};
+        UINT offset{}, stride{};
+        if (FAILED(device.GetRenderState(D3DRS_CULLMODE, &actual)) || actual != cull ||
+            FAILED(device.GetRenderState(D3DRS_STENCILZFAIL, &op)) || op != D3DSTENCILOP_INCR ||
+            FAILED(device.GetRenderState(D3DRS_TWOSIDEDSTENCILMODE, &two)) || two ||
+            FAILED(device.GetTexture(0, &bound)) || bound != texture ||
+            FAILED(device.GetStreamSource(0, &buffer, &offset, &stride)) ||
+            buffer != stream || offset || stride != 16) return false;
+        bound->Release();
+        buffer->Release();
+        device.SetTexture(0, nullptr);
+        device.SetStreamSource(0, nullptr, 0, 0);
+        texture->Release();
+        stream->Release();
+        if (i%6==5 && FAILED(device.Reset(&params))) return false;
+    }
+    std::printf("Overlay cycles 24, two-sided stencil activations %u, resets 4\n", activated);
+    return !supported || activated==16;
 }
 
 int main()
@@ -54,6 +111,7 @@ int main()
     if (!window || FAILED(api->CreateDevice(0, D3DDEVTYPE_HAL, window, D3DCREATE_SOFTWARE_VERTEXPROCESSING,
                                             &params, &device)))
         return 77;
+    if (!TestOverlay(*device, params)) return 29;
     if (!sap_menu::UseRussian(L"auto", 0x419) || sap_menu::UseRussian(L"auto", 0x407) ||
         sap_menu::UseRussian(L"EN", 0x419) || !sap_menu::UseRussian(L"RU", 0x409)) return 25;
     sap_menu::world = "asset_hooks";

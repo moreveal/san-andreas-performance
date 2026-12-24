@@ -528,10 +528,7 @@ bool HooksIntact(world_packets::device_route::Regions& memory) noexcept
     for (const auto& hook : hooks)
     {
         const auto* entry = reinterpret_cast<const std::uint8_t*>(hook.entry);
-        std::uint32_t displacement;
-        std::memcpy(&displacement, entry + 1, sizeof(displacement));
-        if (entry[0] != 0xE9 || static_cast<std::uintptr_t>(hook.entry + 5 + displacement) !=
-                                    reinterpret_cast<std::uintptr_t>(hook.replacement))
+        if (!world_compat::ObserverIntact(entry, reinterpret_cast<std::uintptr_t>(hook.replacement)))
             return false;
     }
     return true;

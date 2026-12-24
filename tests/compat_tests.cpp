@@ -15,6 +15,21 @@ int main()
     for (unsigned i=0; i<sizeof(entry); ++i)
         expected = (expected ^ (i<5 ? prefix[i] : entry[i])) * 1099511628211ull;
     if (PriorJump(entry, sizeof(entry), prefix, expected) != reinterpret_cast<std::uintptr_t>(entry)+37) return 5;
+    // A prior jump may chain. A later rewrite must suspend reuse without
+    // changing the foreign bytes. Returning the observer restores eligibility.
+    const auto observer = reinterpret_cast<std::uintptr_t>(entry)+37;
+    if (!ObserverIntact(entry, observer)) return 11;
+    for (unsigned byte=0; byte<5; ++byte)
+    {
+        const auto saved = entry[byte];
+        for (unsigned value=0; value<256; ++value)
+        {
+            entry[byte] = static_cast<std::uint8_t>(value);
+            if (ObserverIntact(entry, observer) != (value == saved) || entry[byte] != value) return 12;
+        }
+        entry[byte] = saved;
+        if (!ObserverIntact(entry, observer)) return 13;
+    }
     for (unsigned byte = 5; byte < sizeof(entry); ++byte)
     {
         const auto saved = entry[byte];
