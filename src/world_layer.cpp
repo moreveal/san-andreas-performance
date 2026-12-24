@@ -1558,6 +1558,34 @@ struct PacketRanges
 PacketRanges visiblePackets, lodPackets;
 bool useVisiblePackets = false;
 
+// Baked layers require an identical camera across multiple frames. Keep
+// moving scenes out of calibration and avoid scanning lists / querying
+// render targets until the view settles. Full validation still runs on use.
+struct ViewGate
+{
+    D3DMATRIX view{};
+    unsigned consecutive = 0;
+
+    bool Ready() noexcept
+    {
+        auto* device = Game<IDirect3DDevice9*>(0xC97C28);
+        D3DMATRIX next;
+        if (!device || !assets::FullObservation() || FAILED(device->GetTransform(D3DTS_VIEW, &next)))
+        {
+            consecutive = 0;
+            return false;
+        }
+        if (!consecutive || std::memcmp(&next, &view, sizeof(view)))
+        {
+            view = next;
+            consecutive = 1;
+            return false;
+        }
+        if (consecutive < 5) ++consecutive;
+        return consecutive == 5;
+    }
+};
+
 unsigned __cdecl RenderVisible(unsigned index, const void* loopFrame, const void* currentEntity) noexcept
 {
     SAP_TIME(Visible);
@@ -1569,8 +1597,11 @@ unsigned __cdecl RenderVisible(unsigned index, const void* loopFrame, const void
         nextVisibleSpan = kNoVisibleSpan;
         if (count < 16 || count > static_cast<int>(kMaxVisible))
             return index;
-        const bool packets = frame_tuning::Use(frame_tuning::Pass::World);
+        static ViewGate gate;
         const bool recording = world_packets::Recording();
+        if (!recording && !gate.Ready())
+            return index;
+        const bool packets = frame_tuning::Use(frame_tuning::Pass::World);
         const bool early = recording && assets::FullObservation() && frame_tuning::Use(frame_tuning::Pass::WorldEarly);
         if (!packets && !early)
             return index;
@@ -1656,8 +1687,11 @@ bool __cdecl RenderLods() noexcept
     const auto count = Game<int>(0xB76840);
     if (count < 16 || count > static_cast<int>(kMaxVisible))
         return false;
-    const bool packets = frame_tuning::Use(frame_tuning::Pass::Lod);
+    static ViewGate gate;
     const bool recording = world_packets::Recording();
+    if (!recording && !gate.Ready())
+        return false;
+    const bool packets = frame_tuning::Use(frame_tuning::Pass::Lod);
     const bool early = recording && assets::FullObservation() && frame_tuning::Use(frame_tuning::Pass::LodEarly);
     if (!packets && !early)
         return false;
