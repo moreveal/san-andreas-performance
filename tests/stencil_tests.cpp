@@ -4,6 +4,7 @@
 #include "shadow_topology.h"
 #include "rw_cpu.h"
 #include "samp_order.h"
+#include "attachment_mask.h"
 #include "weather_emission.h"
 #include "world_packets/device_route.h"
 
@@ -233,6 +234,13 @@ int main()
             samp_objects::SortDense(keys.data(), count);
             Require(keys == expected, "Stable object distance order");
         }
+    alignas(16) std::array<unsigned, 11> flags{};
+    for (unsigned mask = 0; mask < 1024; ++mask)
+    {
+        for (unsigned i = 0; i < 10; ++i)
+            flags[i + 1] = (mask & (1u << i)) ? (i % 2 ? 0x80000000u : 0x10000u) : 0;
+        Require(samp_objects::AttachmentMask(flags.data() + 1) == mask, "Attachment slot mask");
+    }
     TestOrder();
     TestSaturation();
     TestSides();

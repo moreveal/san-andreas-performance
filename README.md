@@ -50,6 +50,8 @@ Dense multiplayer crowds, live CEF responsiveness, input latency and visual comp
 
 On an i7-14700KF (Win32 Release, seed 42), sorting 1,000 shuffled SA-MP object keys took 31.1–32.5 µs at p95 with comparison sort and 7.0 µs with stable radix sort (three alternating pairs of 2,048 samples). SAP keeps comparison sort for small or nearly ordered lists. This measures key sorting only. Live activation and frame-time impact remain unverified.
 
+In a separate synthetic scan of 200 actor records with three accessories each, packing all ten slot flags together reduced p95 from 497–509 to 422–431 ns per lookup (three alternating pairs, 2,048 batches of 32 searches each). The scan excludes player-pool traversal and rendering.
+
 ### Earlier development measurements
 
 In one short DXVK replay, median FPS rose from **175.25 to 230.32 (+31.42%)** when the SAP switch was enabled. The same diagnostic ASI stayed loaded in both modes.

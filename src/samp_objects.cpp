@@ -1,5 +1,6 @@
 #include "features.h"
 #include "samp_objects.h"
+#include "attachment_mask.h"
 #include "performance_mode.h"
 
 #include <windows.h>
@@ -38,22 +39,13 @@ T Read(const void* object, unsigned offset) noexcept
 
 __forceinline const void* FindOnActor(const void* actor, const void* entity) noexcept
 {
-    const auto* flags = reinterpret_cast<const __m128i*>(static_cast<const unsigned char*>(actor) + kAttachmentActive);
-    const auto zero = _mm_setzero_si128();
-    const auto inactive = _mm_packs_epi32(_mm_cmpeq_epi32(_mm_loadu_si128(flags), zero),
-                                          _mm_cmpeq_epi32(_mm_loadu_si128(flags + 1), zero));
-    const auto bytes = static_cast<unsigned>(_mm_movemask_epi8(inactive));
-    unsigned mask = ~bytes & 0x5555;
-    if (Read<unsigned>(actor, kAttachmentActive + 8 * 4))
-        mask |= 1u << 16;
-    if (Read<unsigned>(actor, kAttachmentActive + 9 * 4))
-        mask |= 1u << 18;
+    unsigned mask = AttachmentMask(static_cast<const unsigned char*>(actor) + kAttachmentActive);
     while (mask)
     {
         unsigned long slot;
         _BitScanForward(&slot, mask);
         mask &= mask - 1;
-        const auto* object = Read<const void*>(actor, kAttachmentObjects + (slot / 2) * 4);
+        const auto* object = Read<const void*>(actor, kAttachmentObjects + slot * 4);
         if (object && Read<const void*>(object, kObjectEntity) == entity)
             return object;
     }
