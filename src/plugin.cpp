@@ -39,6 +39,7 @@
 #include "presentation.h"
 #include "samp_text.h"
 #include "samp_objects.h"
+#include "samp_order.h"
 #include "settings.h"
 #include "stencil.h"
 #include "stencil_render.h"
@@ -752,12 +753,12 @@ enum : unsigned
 
 bool __cdecl SortSampObjects(const std::uint32_t* distances, void** objects, unsigned count) noexcept
 {
-    constexpr unsigned maxObjects = 1000;
+    using samp_objects::maxObjects;
     if (count < kSampSortMinimum || count > maxObjects)
         return false;
 
     std::array<std::uint64_t, maxObjects> keys;
-    bool ordered = true;
+    unsigned breaks = 0;
     std::uint64_t previous = 0;
     for (unsigned i = 0; i < count; ++i)
     {
@@ -768,15 +769,18 @@ bool __cdecl SortSampObjects(const std::uint32_t* distances, void** objects, uns
             return false; // Keep native x87 handling for unusual distances.
         const auto descending = 0xFFFFFFFFu - bits;
         const auto key = (static_cast<std::uint64_t>(descending) << 32) | i;
-        ordered &= previous <= key;
+        breaks += previous > key;
         previous = key;
         keys[i] = key;
     }
-    if (!ordered)
+    if (breaks != 0)
     {
         // Include the original order in the key to keep all depth ties stable.
         features::UsedOnce(features::Objects);
-        std::sort(keys.begin(), keys.begin() + count);
+        if (samp_objects::UseRadix(count, breaks))
+            samp_objects::SortDense(keys.data(), count);
+        else
+            std::sort(keys.begin(), keys.begin() + count);
         std::array<void*, maxObjects> unsorted;
         std::copy_n(objects, count, unsorted.begin());
         for (unsigned i = 0; i < count; ++i)

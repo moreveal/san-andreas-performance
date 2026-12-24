@@ -3,6 +3,7 @@
 #include "stencil_render.h"
 #include "shadow_topology.h"
 #include "rw_cpu.h"
+#include "samp_order.h"
 #include "weather_emission.h"
 #include "world_packets/device_route.h"
 
@@ -217,6 +218,21 @@ int main()
     rw_cpu::CopyBasis(dst.data()+1, src.data()+1);
     for (unsigned i=0; i<17; ++i)
         Require(dst[i]==(i%4 ? src[i] : i), "Matrix bits and destination flags");
+    static_assert(!samp_objects::UseRadix(127, 60));
+    static_assert(!samp_objects::UseRadix(1000, 2));
+    static_assert(samp_objects::UseRadix(1000, 400));
+    std::mt19937 generator(42);
+    for (unsigned count : {128u, 257u, 512u, samp_objects::maxObjects})
+        for (unsigned mask : {0u, 7u, 0xFFFFFFFFu})
+        {
+            std::vector<std::uint64_t> keys(count);
+            for (unsigned i = 0; i < count; ++i)
+                keys[i] = (std::uint64_t(generator() & mask) << 32) | i;
+            auto expected = keys;
+            std::sort(expected.begin(), expected.end());
+            samp_objects::SortDense(keys.data(), count);
+            Require(keys == expected, "Stable object distance order");
+        }
     TestOrder();
     TestSaturation();
     TestSides();
