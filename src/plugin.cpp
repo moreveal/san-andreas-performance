@@ -1027,7 +1027,7 @@ bool NativeVolumeRasterMatches() noexcept
            MatchesFunction(0x3FC340, 0x5A, 0x337F4B1138807123ull, raw);
 }
 
-bool NativeCollisionMatches() noexcept
+bool NativeFaceHelpersMatch() noexcept
 {
     if (imageBase != 0x400000)
         return false;
@@ -1039,9 +1039,8 @@ bool NativeCollisionMatches() noexcept
         std::uint64_t hash;
     };
     constexpr Region regions[] = {
-        {0x418AF6, 0x1A8, 0x6A8C7EFD598DDBA1ull}, {0x419A5E, 0x58, 0x8D68B80A7825F4D6ull},
         {0x4165B0, 6, 0x32E030688F9F120Aull},     {0x401487, 11, 0xC222AEEA31706F75ull},
-        {0x4165B6, 0x5EA, 0xA6E75C2F79E40C6Dull}, {0x4120C0, 0x6B, 0x9E7A053E1B1F7786ull},
+        {0x4165B6, 0x5EA, 0xA6E75C2F79E40C6Dull},
         {0x4082C0, 0x21, 0x280B6C925631C0C9ull},  {0x40FE60, 0x25, 0x2CCAF4228C86286Aull},
         {0x59C730, 0x5B, 0x75C355126B7D0461ull},
     };
@@ -1386,19 +1385,28 @@ void InstallContactPreparation() noexcept
     }
 }
 
-void InstallCollision() noexcept
+void InstallCollision(bool forwardMatches, bool reverseMatches) noexcept
 {
     constexpr auto forward = 0x18B15;
     // The reverse scan branches back to 0x19A68. Redirect its entry test
     // instead of overwriting instructions inside the native loop.
     constexpr auto reverse = 0x19A5E;
-    WritableCode forwardCode(forward, 10);
+    // Only the forward loop can request grouped faces. An incompatible
+    // group selector must not block ungrouped scans or the reverse loop.
+    if (forwardMatches)
+    {
+        collision::groupsCompatible = MatchesFunction(0x120C0, 0x6B, 0x9E7A053E1B1F7786ull,
+                                                       std::array<std::uintptr_t, 0>{});
+        WritableCode forwardCode(forward, 10);
+        if (forwardCode)
+        {
+            RedirectJump(forward, &collision::ScanForward, 10);
+            features::Set(features::Collision);
+        }
+    }
+    if (!reverseMatches) return;
     WritableCode reverseCode(reverse, 8);
-    if (!forwardCode || !reverseCode)
-        return;
-
-    // Keep both original loops available for small batches and fallbacks.
-    RedirectJump(forward, &collision::ScanForward, 10);
+    if (!reverseCode) return;
     RedirectJump(reverse, &collision::ScanReverse, 8);
     features::Set(features::Collision);
     if (NativeContactMatches())
@@ -1519,7 +1527,11 @@ void Install(HMODULE module) noexcept
     const bool shadowMatches =
         MatchesFunction(kEdgeRva, edgeCode.bytes.size(), 0xFB207BB4349F146Eull, std::array<std::uintptr_t, 0>{}) &&
         std::all_of(kEdgeCalls.begin(), kEdgeCalls.end(), &Matches);
-    const bool collisionMatches = NativeCollisionMatches();
+    const bool helpers = NativeFaceHelpersMatch();
+    const bool forwardMatches = helpers && MatchesFunction(0x18AF6, 0x1A8, 0x6A8C7EFD598DDBA1ull,
+                                                           std::array<std::uintptr_t, 0>{});
+    const bool reverseMatches = helpers && MatchesFunction(0x19A5E, 0x58, 0x8D68B80A7825F4D6ull,
+                                                           std::array<std::uintptr_t, 0>{});
     const bool rayMatches = NativeRayMatches();
     const bool boundsMatch = NativeTouchBoundsMatch();
     const bool renderMatches = NativeStencilRenderMatches();
@@ -1542,7 +1554,7 @@ void Install(HMODULE module) noexcept
     constexpr auto alphaSort = 0x333910;
     const bool alphaMatches = imageBase == 0x400000 &&
                               MatchesFunction(alphaSort, 0x73, 0x47A73673B01452AAull, std::array<std::uintptr_t, 0>{});
-    if (!canHookFrame && !shadowMatches && !collisionMatches && !rayMatches && !boundsMatch && !renderMatches &&
+    if (!canHookFrame && !shadowMatches && !forwardMatches && !reverseMatches && !rayMatches && !boundsMatch && !renderMatches &&
         !pedScanMatches && !alphaMatches)
         return;
 
@@ -1570,11 +1582,12 @@ void Install(HMODULE module) noexcept
         }
     }
 
-    if (collisionMatches)
-    {
-        InstallCollision();
+    if (forwardMatches || reverseMatches)
+        InstallCollision(forwardMatches, reverseMatches);
+    // Contact preparation has its own complete function and helper checks.
+    // It requires the per-frame validation callback, not either face scan.
+    if (spriteInitTarget)
         InstallContactPreparation();
-    }
     if (rayMatches)
         InstallRayScan();
     if (pedScanMatches)

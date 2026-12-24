@@ -2,6 +2,7 @@
 
 namespace collision
 {
+inline bool groupsCompatible{};
 void ScanForward();
 void ScanReverse();
 void RefineReverseContacts();

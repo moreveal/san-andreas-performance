@@ -394,7 +394,9 @@ __declspec(noinline) int ScanModel(const Model& model, const Sphere& sphere, uns
 
 int __cdecl CollectForward(const Model* model, const Sphere* sphere) noexcept
 {
-    return ScanModel(*model, *sphere, reinterpret_cast<unsigned*>(0x9666E0), (model->flags & 2) != 0);
+    const bool grouped = (model->flags & 2) != 0;
+    if (grouped && !groupsCompatible) return -1;
+    return ScanModel(*model, *sphere, reinterpret_cast<unsigned*>(0x9666E0), grouped);
 }
 
 int __cdecl CollectReverse(const Model* model, const Sphere* sphere) noexcept
