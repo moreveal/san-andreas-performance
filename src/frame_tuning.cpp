@@ -49,23 +49,53 @@ void BeginFrame() noexcept
                                        static_cast<unsigned>(settings.Windowed),
                                        settings.PresentationInterval};
     LARGE_INTEGER now{};
-    const bool running =
-        !sap_menu::open && performance::IsEnabled() && performance::InForeground() && performance::HasCacheHeadroom() && device &&
-        scale && QueryPerformanceCounter(&now);
+    using Meter = sap_menu::GainMeter;
+    static bool measuring{}, wasEnabled{};
+    const bool enabled = performance::IsEnabled();
+    const bool measure = !sap_menu::open && performance::InForeground() && performance::HasCacheHeadroom() &&
+                         device && scale && QueryPerformanceCounter(&now);
+    const bool running = measure && enabled;
     if (device != previousDevice || mode != previousMode)
     {
         selection = Selector{};
-        sampling = false;
+        sampling = measuring = false;
+        sap_menu::gain = {};
     }
-    else if (!running && sampling)
-        selection.Pause();
-    if (running && sampling)
+    if (!running && sampling) selection.Pause();
+    if (!performance::InForeground() || !performance::HasCacheHeadroom() || !device)
+        sap_menu::gain = {};
+#ifdef SAP_PROFILE
+    static unsigned mask{};
+    const auto currentMask = features::disabledMask.load(std::memory_order_relaxed);
+    if (mask != currentMask)
+    {
+        mask = currentMask;
+        sap_menu::gain = {};
+        measuring = false;
+    }
+#endif
+    if (measure || sap_menu::open)
     {
         const auto nearby = *reinterpret_cast<const int*>(0xB76844);
         const auto distant = *reinterpret_cast<const int*>(0xB76840);
-        const auto entities = nearby >= 0 && nearby <= 65535 && distant >= 0 && distant <= 65535 ? nearby + distant : 0;
-        selection.FinishFrame((now.QuadPart - previous.QuadPart) * scale, entities);
+        const bool valid = nearby >= 0 && nearby <= 65535 && distant >= 0 && distant <= 65535;
+        const auto* camera = reinterpret_cast<const float*>(0xB76870);
+        sap_menu::currentScene = {valid ? nearby : 0, valid ? distant : 0, camera[0], camera[1], camera[2],
+                                  *reinterpret_cast<const float*>(0xB7684C)};
+        if (measure && measuring && enabled == wasEnabled)
+        {
+            const double ms = (now.QuadPart-previous.QuadPart)*scale;
+            const auto path = !enabled ? Meter::Off : singlePassDrawn ? Meter::SinglePass :
+                              selection.StockShadowTrial() ? Meter::StockShadow : Meter::Other;
+            if (valid) sap_menu::gain.Sample(path, ms, GetTickCount64(), sap_menu::currentScene);
+            else sap_menu::gain = {};
+            if (running && sampling) selection.FinishFrame(ms, valid ? nearby+distant : 0);
+        }
+        else sap_menu::gain.Pause();
     }
+    singlePassDrawn = false;
+    measuring = measure;
+    wasEnabled = enabled;
     sampling = running;
     previousDevice = device;
     previousMode = mode;

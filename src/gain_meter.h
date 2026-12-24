@@ -1,5 +1,4 @@
 #pragma once
-
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -7,50 +6,78 @@
 
 namespace sap_menu
 {
-// Two short rolling windows, sampled only with the menu visible. Never
-// silently switch modes for the player or compare against a previous scene.
+// Passive only. Separate a real master-off reference from the renderer's
+// automatic two-pass comparison. Never switch user settings to feed the HUD.
 struct GainMeter
 {
-    struct Window
+    enum Mode { Off, StockShadow, SinglePass, Other };
+    struct Scene
     {
-        std::array<float, 8> samples{};
-        unsigned count{};
-
-        float Rate() const noexcept
+        int nearCount, lods;
+        float x, y, z, heading;
+        bool Matches(const Scene& b) const noexcept
         {
-            if (count < samples.size()) return 0;
-            auto sorted = samples;
-            std::sort(sorted.begin(), sorted.end());
-            const float median = (sorted[3] + sorted[4]) * .5f;
-            return sorted[6] - sorted[1] <= median * .10f ? median : 0;
+            const float dx=x-b.x, dy=y-b.y, dz=z-b.z;
+            return std::abs(nearCount-b.nearCount) <= (std::max)(10, nearCount/10) &&
+                   std::abs(lods-b.lods) <= (std::max)(5, lods/8) &&
+                   dx*dx+dy*dy+dz*dz <= 25 && std::abs(heading-b.heading) <= .18f;
         }
     };
-    Window modes[2]{};
-    unsigned settle{};
-    bool active{};
-    std::uint64_t started{};
+    struct Result { double percent{}; bool valid{}, shadows{}; };
+    Result recent{};
+    std::uint64_t measuredAt{};
+    struct Reading { Scene scene{}; double ms{}; std::uint64_t time{}; };
+    std::array<Reading, 4> last{};
+    std::array<double, 8> samples{};
+    Scene anchor{};
+    Mode mode = Other;
+    unsigned count{}, settle{3};
 
-    void Sample(bool enabled, float fps, std::uint64_t now, bool comparable) noexcept
+    void Pause() noexcept { count = 0; settle = 3; }
+
+    void Sample(Mode next, double ms, std::uint64_t now, Scene scene) noexcept
     {
-        if (!comparable || !started || now - started > 15000)
+        if (next != mode || !(ms > 0 && ms < 250))
         {
-            *this = {};
-            started = now;
-            active = enabled;
-            settle = 2;
-        }
-        if (enabled != active)
-        {
-            active = enabled;
-            modes[enabled] = {};
-            settle = 2;
+            mode = next;
+            Pause();
         }
         if (settle) { --settle; return; }
-        if (fps > 0 && std::isfinite(fps))
+        if (!count || !anchor.Matches(scene)) { anchor = scene; count = 0; }
+        samples[count++] = ms;
+        if (count != samples.size()) return;
+        count = 0;
+        std::sort(samples.begin(),samples.end());
+        const double median = (samples[3]+samples[4])*.5;
+        if (samples[6]-samples[1] <= median*.25)
         {
-            auto& w = modes[enabled];
-            w.samples[w.count++ % w.samples.size()] = fps;
+            last[mode] = {scene, median, now};
+            const auto pair = Read(now, scene);
+            if (pair.valid)
+            {
+                recent = pair;
+                measuredAt = now;
+            }
         }
+    }
+
+    Result History(std::uint64_t now) const noexcept
+    {
+        return now-measuredAt <= 90000 ? recent : Result{};
+    }
+
+    Result Read(std::uint64_t now, const Scene& scene) const noexcept
+    {
+        const auto& on = last[Other].time > last[SinglePass].time ? last[Other] : last[SinglePass];
+        if (!on.ms || now-on.time > 10000 || !scene.Matches(on.scene)) return {};
+        for (Mode kind : {Off, StockShadow})
+        {
+            const auto& ref = last[kind];
+            if (kind == StockShadow && &on != &last[SinglePass]) break;
+            if (ref.ms && now-ref.time <= 10000 && scene.Matches(ref.scene) && on.scene.Matches(ref.scene))
+                return {(ref.ms/on.ms-1)*100, true, kind==StockShadow};
+        }
+        return {};
     }
 };
 }

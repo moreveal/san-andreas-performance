@@ -1,4 +1,3 @@
-#include "gain_meter.h"
 #include "menu_mouse.h"
 #include "features.h"
 #include "menu.h"
@@ -24,56 +23,12 @@ ImVec2 position{-1, -1}, offset{};
 constexpr unsigned capacity = 160;
 float graph[capacity]{};
 unsigned head{}, points{}, page{};
-#ifndef SAP_PROFILE
-GainMeter gain;
-ULONGLONG sampledAt{};
-struct Scene
-{
-    D3DMATRIX view{}, projection{};
-    DWORD width{}, height{};
-    int nearby{}, distant{};
-} anchor;
-
-void SampleGain(IDirect3DDevice9& device, const D3DVIEWPORT9& vp)
-{
-    const auto tick = GetTickCount64();
-    if (!points || tick - sampledAt < 125) return;
-    sampledAt = tick;
-    Scene scene{};
-    scene.width = vp.Width;
-    scene.height = vp.Height;
-#ifndef SAP_MENU_TEST
-    scene.nearby = *reinterpret_cast<const int*>(0xB76844);
-    scene.distant = *reinterpret_cast<const int*>(0xB76840);
-#endif
-    if (FAILED(device.GetTransform(D3DTS_VIEW, &scene.view)) ||
-        FAILED(device.GetTransform(D3DTS_PROJECTION, &scene.projection)) ||
-        scene.nearby < 0 || scene.nearby > 65535 || scene.distant < 0 || scene.distant > 65535)
-    {
-        gain = {};
-        return;
-    }
-    const bool same = scene.width == anchor.width && scene.height == anchor.height &&
-        std::abs(scene.nearby - anchor.nearby) <= 3 && std::abs(scene.distant - anchor.distant) <= 3 &&
-        !std::memcmp(&scene.view, &anchor.view, sizeof(scene.view)) &&
-        !std::memcmp(&scene.projection, &anchor.projection, sizeof(scene.projection));
-    const auto now = GetTickCount64();
-    const bool reset = !same || !gain.started || now - gain.started > 15000;
-    gain.Sample(performance::IsEnabled(), fps, now, same);
-    if (reset) anchor = scene;
-}
-#endif
-
 void SyncCursor()
 {
     if (open == wasOpen) return;
     dragging = pressed = false;
     ignoreHeld = open && GetAsyncKeyState(VK_LBUTTON) < 0;
     wasOpen = open;
-#ifndef SAP_PROFILE
-    gain = {};
-    sampledAt = GetTickCount64();
-#endif
 #ifndef SAP_MENU_TEST
     if (open)
         menu_mouse::Start();
@@ -278,7 +233,7 @@ void Panel()
     const auto pt=[&](float x,float y){return ImVec2(std::round(position.x+x*s),std::round(position.y+y*s));};
     constexpr auto fg=IM_COL32(241,246,253,255), muted=IM_COL32(163,180,201,255);
     constexpr auto mint=IM_COL32(89,233,189,255), amber=IM_COL32(255,195,100,255);
-    constexpr auto edge=IM_COL32(48,61,79,255), card=IM_COL32(25,34,49,255), blue=IM_COL32(137,188,255,255);
+    constexpr auto edge=IM_COL32(48,61,79,255), card=IM_COL32(25,34,49,255);
     const auto box=[&](float x,float y,float x2,float y2,ImU32 c,float r=0){d->AddRectFilled(pt(x,y),pt(x2,y2),c,r*s);};
     const auto text=[&](float x,float y,const char* str,ImFont* f,ImU32 c){d->AddText(f,f->FontSize,pt(x,y),c,str);};
     const auto width=[&](const char* str,ImFont* f){return f->CalcTextSizeA(f->FontSize,FLT_MAX,0,str).x/s;};
@@ -335,17 +290,23 @@ void Panel()
     box(380,119,416,137,active?mint:muted,9);
     d->AddCircleFilled(pt(active?407.f:389.f,128),7*s,card);
     if(click && hover) toggleRequested=true;
-#ifndef SAP_PROFILE
-    const auto on=gain.modes[1].Rate(), off=gain.modes[0].Rate();
-    text(16,149,tr("Изменение FPS","FPS change"),regular,muted);
-    if(on && off)
+    const auto tick=GetTickCount64();
+    const auto live=gain.Read(tick,currentScene);
+    const auto result=live.valid?live:gain.History(tick);
+    const char* scope=result.shadows?tr("Тени","Shadows"):"SAP";
+    if(live.valid) sprintf_s(str,"%s  %+.1f%%",scope,result.percent);
+    else if(result.valid)
     {
-        sprintf_s(str,"%+.1f%%",(on/off-1)*100);
-        right(416,149,str,on>=off?mint:amber);
+        const auto age=static_cast<unsigned>((tick-gain.measuredAt)/1000);
+        sprintf_s(str,tr("%s  %+.1f%%   %u с назад","%s  %+.1f%%   %us ago"),scope,result.percent,age);
     }
-    else right(416,149,gain.modes[active].Rate()?tr("Переключите для сравнения","Switch to compare"):
-               tr("Замер...","Measuring..."),blue);
+    else strcpy_s(str,tr("Фоновый замер","Sampling"));
+    const auto tone=!live.valid?muted:result.percent>=0?mint:amber;
+#ifndef SAP_PROFILE
+    text(16,149,tr("Изменение FPS","FPS change"),regular,muted);
+    right(416,149,str,tone);
 #else
+    right(360,119,str,tone);
     const bool recordHover=hit(10,149,180,36);
     if(click && recordHover) recording.store(!recording.load());
     const bool rec=recording.load();
@@ -388,7 +349,7 @@ void Panel()
         if(i) d->AddLine(pt(16,y),pt(416,y),edge);
         text(16,y+5,names[id],regular,fg);
         const auto st=Allowed(feature)?state:Disabled;
-        const auto color=st==Used?mint:st==Installed?blue:st==Missing||st==Unavailable?amber:muted;
+        const auto color=st==Used?mint:st==Installed?IM_COL32(137,188,255,255):st==Missing||st==Unavailable?amber:muted;
         right(416,y+5,stateLabels[st],color);
         const float mark=406-width(stateLabels[st],regular);
         if(canToggle)
@@ -503,9 +464,6 @@ void PollInput() noexcept
     {
         plotted = oldest = frames = head = points = 0;
         fps = 0;
-#ifndef SAP_PROFILE
-        gain = {};
-#endif
     }
 }
 
@@ -545,9 +503,6 @@ void Draw(IDirect3DDevice9* device) noexcept
     D3DVIEWPORT9 vp{};
     if (!open || !device || FAILED(device->GetViewport(&vp)) || !vp.Width || !vp.Height)
         return;
-#ifndef SAP_PROFILE
-    SampleGain(*device, vp);
-#endif
     auto* previous = ImGui::GetCurrentContext();
     if (!context)
     {

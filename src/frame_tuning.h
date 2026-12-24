@@ -96,6 +96,12 @@ class Selector
         return active_ == p || Enabled(p) || choices_[tier_][p].retryAt <= clock_;
     }
 
+    bool StockShadowTrial() const noexcept
+    {
+        return active_ == unsigned(Pass::Stencil) && (seen_ & (1u << active_)) &&
+               !Keeping(Pass::Stencil);
+    }
+
     void Pause() noexcept
     {
         seen_ = 0;
@@ -301,6 +307,7 @@ class Selector
     bool reused_ = false, firstColdRetry_ = false;
 };
 
+inline thread_local bool singlePassDrawn{};
 bool Use(Pass pass, Source source = Source::Immediate) noexcept;
 void Reused(Pass pass, Source source) noexcept;
 void AwaitPacketData() noexcept;

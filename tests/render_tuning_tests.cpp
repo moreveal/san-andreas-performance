@@ -52,26 +52,35 @@ void TestStaticRuns()
 
 void TestGainMeter()
 {
-    sap_menu::GainMeter meter;
+    using Meter = sap_menu::GainMeter;
+    Meter meter;
+    Meter::Scene scene{600, 80, 10, 30, 50, 1};
     unsigned now = 1;
-    const auto sample = [&](bool enabled, float fps) {
-        now += 125;
-        meter.Sample(enabled, fps, now, true);
+    const auto sample = [&](Meter::Mode mode, double ms) {
+        for (int i=0; i<11; ++i)
+            meter.Sample(mode, i<3 ? 100 : ms, ++now, scene);
     };
-    for (unsigned i=0; i<10; ++i) sample(true, 90);
-    Check(meter.modes[1].Rate()==90 && !meter.modes[0].Rate(), "No comparison until both modes run");
-    sample(false, 200);
-    sample(false, 300);
-    for (unsigned i=0; i<8; ++i) sample(false, 100);
-    Check(meter.modes[1].Rate()==90 && meter.modes[0].Rate()==100, "Discard switch and show losses");
-    sample(false, 180);
-    sample(false, 180);
-    Check(!meter.modes[0].Rate(), "Suppress unstable comparisons");
-    meter.Sample(true, 90, now+125, false);
-    Check(!meter.modes[1].Rate(), "Invalidate after camera motion");
-    for (unsigned i=0; i<10; ++i) sample(true, 90);
-    meter.Sample(false, 110, now+16000, true);
-    Check(!meter.modes[1].Rate(), "Discard stale reference");
+    sample(Meter::SinglePass, 8);
+    Check(!meter.Read(now,scene).valid, "No invented stock reference");
+    sample(Meter::StockShadow, 10);
+    auto result = meter.Read(now,scene);
+    Check(result.valid && result.shadows && result.percent == 25, "Automatic shadow comparison");
+    meter.Pause();
+    Check(meter.Read(now,scene).valid, "Opening the menu retains the last comparison");
+    sample(Meter::Off, 6);
+    result = meter.Read(now,scene);
+    Check(result.valid && !result.shadows && result.percent == -25, "Prefer whole SAP comparison including losses");
+    Check(!meter.Read(now+31000,scene).valid, "Discard stale reference");
+    scene.heading += 1;
+    Check(!meter.Read(now,scene).valid, "Invalidate after camera motion");
+    scene.heading -= 1;
+    scene.nearCount += 200;
+    Check(!meter.Read(now,scene).valid, "Invalidate after density change");
+    Check(meter.History(now+31000).valid && !meter.History(now+91000).valid,
+          "Last matched result expires independently of live comparisons");
+    Meter noisy;
+    for (unsigned i=0; i<11; ++i) noisy.Sample(Meter::Off, i%2 ? 10 : 30, ++now, scene);
+    Check(!noisy.last[Meter::Off].ms, "Discard noisy windows");
 }
 
 void TestSplitDecisions()
@@ -434,6 +443,7 @@ void TestNoisyFrames()
         for (unsigned i = 0; i < 250; ++i)
         {
             const bool enabled = selector.Use(Pass::Stencil);
+            Check(selector.StockShadowTrial() == !enabled, "Identify native half of automatic shadow comparison");
             if (!enabled) ++stock;
             if (i < 44) Check(enabled, "Shadow calibration starts on incumbent");
             selector.FinishFrame(enabled || !slowStock ? 3.6 : 5.6, 100);

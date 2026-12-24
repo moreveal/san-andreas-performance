@@ -1,8 +1,11 @@
 #pragma once
 #include <atomic>
+#include "gain_meter.h"
 struct IDirect3DDevice9;
 namespace sap_menu
 {
+inline GainMeter gain;
+inline GainMeter::Scene currentScene;
 inline bool toggleRequested{}, ready{}, open{}, packets{};
 inline unsigned region{};
 inline bool matrixReady{}, bonesReady{}, chainReady{};

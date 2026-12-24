@@ -298,6 +298,7 @@ bool __cdecl RenderSinglePass(const std::uint32_t* color) noexcept
         vertexCount = 0;
     }
 
+    frame_tuning::singlePassDrawn = true;
     features::UsedOnce(features::Stencil);
     // Match the RenderWare state left by the second stock pass.
     setState(23, reinterpret_cast<void*>(8)); // rwRENDERSTATESTENCILZFAIL, DECR
