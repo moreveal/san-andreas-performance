@@ -1503,7 +1503,7 @@ SAP_STAGE(Hud, 0x53E230)
 
 // These are cdecl call sites with 32-bit arguments in the US executable.
 // Keep child time out of the parent bucket. Timing overhead makes this a
-// diagnostic-only workload. A modified caller or target stays untouched.
+// diagnostic-only workload. Skip sites redirected away from the expected game address.
 template<unsigned Target, sap_cost::Phase Bucket, class... Args>
 void __cdecl TimeRender(Args... args)
 {
@@ -1523,7 +1523,16 @@ void __cdecl TimeRender(Args... args)
     }
     Mark(phase);
     ++sap_cost::clock.calls[phase];
+    auto& sequence = sap_cost::clock.sequence;
+    if constexpr (Bucket == Building)
+        sequence.Material(args...);
+    else if constexpr (Bucket == BuildingDraw)
+        sequence.Draw(sap_cost::clock.draws, args...);
+    else
+        sequence = {};
     reinterpret_cast<void(__cdecl*)(Args...)>(Target)(args...);
+    if constexpr (Bucket != Building && Bucket != BuildingDraw)
+        sequence = {};
     Mark(parent);
 }
 

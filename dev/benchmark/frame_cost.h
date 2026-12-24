@@ -1,5 +1,6 @@
 #pragma once
 #include "boot_marker.h"
+#include "draw_sequence.h"
 #include <windows.h>
 #include <array>
 #include <cstdio>
@@ -20,6 +21,8 @@ inline thread_local struct Clock
     Phase active = Service;
     std::array<long long, Count> ticks{}, prior{}, total{};
     std::array<unsigned long long, Count> calls{}, priorCalls{}, totalCalls{};
+    DrawSequence sequence{};
+    DrawStats draws{}, priorDraws{}, totalDraws{};
     unsigned accepted{};
 } clock;
 
@@ -40,6 +43,9 @@ inline void Mark(Phase phase) noexcept
 inline void Boundary(long long now) noexcept
 {
     Advance(Service, now);
+    clock.sequence = {};
+    clock.priorDraws = clock.draws;
+    clock.draws = {};
     clock.priorCalls = clock.calls;
     clock.calls.fill(0);
     clock.prior = clock.ticks;
@@ -52,6 +58,7 @@ inline void Accept(long long elapsed) noexcept
     for (auto v : clock.prior) sum += v;
     if (sum != elapsed) return;
     ++clock.accepted;
+    clock.totalDraws.Add(clock.priorDraws);
     for (unsigned i = 0; i < Count; ++i) clock.totalCalls[i] += clock.priorCalls[i];
     for (unsigned i = 0; i < Count; ++i) clock.total[i] += clock.prior[i];
 }
@@ -59,7 +66,14 @@ inline void Accept(long long elapsed) noexcept
 inline void Report(long long frequency) noexcept
 {
     if (!clock.accepted || !frequency) return;
-    char line[120];
+    char line[160];
+    if (clock.totalCalls[Building] || clock.totalCalls[AlphaBuilding])
+    {
+        const auto& d = clock.totalDraws;
+        sprintf_s(line, "draw_neighbors entry=%llu texture=%llu contiguous=%llu frames=%u",
+                  d.adjacent, d.sameTexture, d.contiguous, clock.accepted);
+        sap_benchmark::BootMarker(line);
+    }
     for (unsigned i = 0; i < Count; ++i)
     {
         sprintf_s(line, "cost %s %.3f us frames=%u calls=%llu", labels[i],

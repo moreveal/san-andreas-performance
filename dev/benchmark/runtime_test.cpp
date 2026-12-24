@@ -1,11 +1,49 @@
 #include "benchmark_runtime.h"
+#include "frame_cost.h"
 
 #include "features.h"
 
 #include <cwchar>
 
+bool TestCosts()
+{
+    using namespace sap_cost;
+    DrawSequence sequence;
+    DrawStats stats;
+    auto mesh = [&](unsigned resource, unsigned texture, unsigned base, unsigned first) {
+        sequence.Material(resource, 0, 4, texture);
+        sequence.Draw(stats, 4, base, 0, 12, first, 3);
+    };
+    mesh(1,2,0,0);
+    mesh(1,2,0,9);
+    mesh(1,2,1,18);
+    mesh(1,3,1,27);
+    mesh(2,3,1,36);
+    sequence = {};
+    mesh(2,3,1,45);
+    if (stats.adjacent != 3 || stats.sameTexture != 2 || stats.contiguous != 1) return false;
+
+    auto& state = sap_cost::clock;
+    Advance(World, 10);
+    Advance(Near, 14);
+    Advance(BuildingDraw, 19);
+    ++state.calls[BuildingDraw];
+    state.draws = stats;
+    Advance(Near, 22);
+    Boundary(23);
+    Accept(99);
+    if (state.accepted || state.totalDraws.adjacent) return false;
+    Accept(13);
+    Boundary(33);
+    Accept(10);
+    return state.accepted == 2 && state.total[World] == 4 && state.total[Near] == 6 &&
+        state.total[BuildingDraw] == 3 && state.total[Service] == 10 &&
+        state.totalCalls[BuildingDraw] == 1 && state.totalDraws.adjacent == 3;
+}
+
 int wmain(int argc, wchar_t** argv)
 {
+    if (!TestCosts()) return 11;
     if (argc != 3)
         return 2;
     const bool interrupted = !std::wcscmp(argv[2], L"interrupt");
