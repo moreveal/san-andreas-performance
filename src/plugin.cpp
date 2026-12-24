@@ -1648,6 +1648,7 @@ void Install(HMODULE module) noexcept
     imageBase = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
     if (!imageBase)
         return;
+#ifdef SAP_PROFILE
     if (imageBase == 0x400000 && IsProcessorFeaturePresent(PF_XMMI64_INSTRUCTIONS_AVAILABLE) &&
         settings::Read(module, L"World", L"RenderWareCPU") == 1)
     {
@@ -1655,7 +1656,9 @@ void Install(HMODULE module) noexcept
         // changes inside either routine intact.
         constexpr std::array<std::uintptr_t, 0> none{};
 #ifdef SAP_PROFILE
-        if (settings::Read(module, L"World", L"PacketRenderer") != 1 &&
+        // This experiment changes the transform contract used by packed shadows.
+        if (settings::Read(module, L"World", L"WorldBasisTrial") == 1 &&
+            settings::Read(module, L"World", L"PacketRenderer") != 1 &&
             MatchesFunction(0x3FA520, 0x140, 0x9ED82584F6D7D1AEull, none))
         {
             WritableCode code(0x3FA53D, 8);
@@ -1699,6 +1702,7 @@ void Install(HMODULE module) noexcept
             }
         }
     }
+#endif
     const bool shadowMatches =
         MatchesFunction(kEdgeRva, edgeCode.bytes.size(), 0xFB207BB4349F146Eull, std::array<std::uintptr_t, 0>{}) &&
         std::all_of(kEdgeCalls.begin(), kEdgeCalls.end(), &Matches);
@@ -1789,7 +1793,11 @@ void Install(HMODULE module) noexcept
                 stencil::EnableOpaqueVolumeFastPath(
                     MatchesFunction(0x3FA520, 0x140, 0x9ED82584F6D7D1AEull, raw) &&
                     MatchesFunction(0x3FC2D0, 0x43, 0x3D7608E28E90AB3Bull, raw),
+#ifdef SAP_PROFILE
                     settings::Read(pluginModule, L"Shadows", L"IndexedVolumes") == 1);
+#else
+                    false);
+#endif
             RedirectCall(kRenderVolumesCall.rva, &stencil::RenderVolumesHook);
             features::Set(features::Stencil);
         }

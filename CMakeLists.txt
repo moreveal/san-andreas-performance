@@ -98,7 +98,6 @@ add_library(SanAndreasPerformance MODULE
     src/stencil_worker.cpp
     src/world_assets.cpp
     src/world_layer.cpp
-    src/world_packets.cpp
     src/world_packets/device_route.cpp
     src/world_scan.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/audio_defaults.rc"
@@ -142,7 +141,7 @@ if(SAP_BENCHMARK)
     target_link_libraries(sapbench_game_probe PRIVATE user32 userenv advapi32 ole32)
 endif()
 if(SAP_PROFILE)
-    target_sources(SanAndreasPerformance PRIVATE src/profile.cpp)
+    target_sources(SanAndreasPerformance PRIVATE src/profile.cpp src/world_packets.cpp)
     target_compile_definitions(SanAndreasPerformance PRIVATE SAP_PROFILE)
 endif()
 
