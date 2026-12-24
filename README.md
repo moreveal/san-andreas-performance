@@ -37,7 +37,18 @@ The packet renderer remains experimental and off by default. A 6,000-frame DXVK 
 
 ## Short replay results
 
-The latest A/B/B/A screen used DXVK at 2560x1440 with public settings in private benchmark binaries. Each replay measured 5,820 submissions after 180 warmup frames. Mean run FPS moved from **230.81 to 235.89 (+2.20%)**. Run-to-run spread was larger than the difference. One pair had worse p99. The 5% target without a tail regression remains open.
+### Whole-plugin effect
+
+With one private ASI and the master switch OFF/ON, median run FPS on a short
+DXVK replay went from **175.25 to 230.32 (+31.42%)**. Three runs per mode,
+1,020 measured frames each. The ON runs ranged from 201.92 to 276.38 FPS.
+One pair had worse p99. Object counts differed and functional checkpoints
+diverged from the recording. This is a local estimate for the whole switch.
+See the [six runs and world draw analysis](dev/benchmark/world-rendering.md).
+
+### Earlier tuning changes
+
+The earlier A/B/B/A screen used DXVK at 2560x1440 with public settings in private benchmark binaries. Each replay measured 5,820 submissions after 180 warmup frames. Mean run FPS moved from **230.81 to 235.89 (+2.20%)**. Run-to-run spread was larger than the difference. One pair had worse p99. The 5% target without a tail regression remains open.
 
 | Run | FPS | p95 ms | p99 ms |
 | --- | ---: | ---: | ---: |

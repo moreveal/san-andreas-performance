@@ -378,3 +378,46 @@ breakdown and must never be added to it. Only intervals whose sum exactly
 matches the recorded frame ticks are counted. The CLI reports a completed
 diagnostic separately and excludes it from performance comparisons.
 Unset the variable before timing A/B variants.
+
+## Whole-plugin comparison
+
+Use one unchanged private ASI and two copies of the same INI. Put
+`StartDisabled=1` under `[Benchmark]` in the OFF copy only. This asks for
+the normal master-switch transition in replay before measurement. The
+hidden runner does not poll physical keyboard shortcuts. The setting does
+nothing outside private replay. Installed hooks and any persistent startup
+changes remain present in both modes.
+
+Leave `SAP_BENCH_DETAIL` unset. Alternate OFF/ON then ON/OFF. Require
+`qualified` and check `measured.observation.sap_enabled` in every run report.
+An OFF request in the boot log alone is insufficient. Reject a run whose
+measured switch value differs from the intended variant. Keep the same
+clip, warmup, backend and window mode. Compare p95 and p99 alongside FPS.
+This measures the effect of the master switch with the ASI loaded.
+
+## Entity and material diagnostics
+
+For a separate private diagnostic set `SAP_BENCH_DETAIL=1` and add
+`RenderCalls=1` under `[Benchmark]` in the input INI. The observer only
+redirects known US direct call sites that still target the expected game
+address. Nested timers split world and fading by entity route, building
+material preparation and indexed submission. The last includes the native
+RenderWare flush and the driver call. The calls field is a total over the
+accepted frames for nested rows. Top-level markers have no call counter.
+
+The world group consists of world, near, distant, building and building_draw.
+The fading group consists of fading, alpha_opaque, alpha_atomic, alpha_clump,
+alpha_building and alpha_draw. Alpha_opaque refers to the ordinary non-road
+renderer reached from the fading callback. It does not assert pixel opacity.
+The two parent rows are residual time. A skipped call site can move work
+back to a parent. Markers in the native rendering code can invalidate
+code checks for baked layers. Thousands of extra timers perturb timings.
+Never use these runs for performance acceptance.
+
+The draw_neighbors line counts consecutive observed building draws with
+the same resource entry after a triangle list, then matches on texture
+pointer and flags, then contiguous triangle-list indices with the same base
+vertex. The tracker resets at observed entity boundaries. Unobserved calls,
+state changes, shader changes and resource mutations can still prevent a
+merge. These counters only screen for opportunities. They never authorize
+reordering, skipping native callbacks or submitting cached geometry.
