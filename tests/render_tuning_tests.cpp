@@ -427,6 +427,36 @@ void TestNoisyFrames()
         Check(shadows.Stable(Pass::Stencil) == (delta < 1), "Keep incumbent unless both comparisons lose");
     }
 
+    for (bool slowStock : {true, false})
+    {
+        Selector selector;
+        unsigned stock = 0;
+        for (unsigned i = 0; i < 250; ++i)
+        {
+            const bool enabled = selector.Use(Pass::Stencil);
+            if (!enabled) ++stock;
+            if (i < 44) Check(enabled, "Shadow calibration starts on incumbent");
+            selector.FinishFrame(enabled || !slowStock ? 3.6 : 5.6, 100);
+        }
+        Check(stock == (slowStock ? 16u : 88u), "Limit expensive stock shadow probes");
+        for (unsigned i = 0; i < 4000; ++i)
+        {
+            if (!selector.Use(Pass::Stencil)) ++stock;
+            selector.FinishFrame(3.6, 100);
+        }
+        Check(slowStock ? stock == 16 : stock > 88, "Retry only inconclusive probes after short cooldown");
+    }
+
+    {
+        Selector selector;
+        for (unsigned i = 0; i < 61; ++i)
+        {
+            const bool enabled = selector.Use(Pass::Stencil);
+            selector.FinishFrame(enabled ? (i%6 == 0 ? 5.1 : 4.4) : 5.5, 50);
+        }
+        Check(selector.Use(Pass::Stencil), "Noisy baseline should not hide sustained two-pass cost");
+    }
+
     Selector interrupted;
     for (unsigned i = 0; i < 230; ++i)
     {

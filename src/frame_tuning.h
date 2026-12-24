@@ -86,7 +86,7 @@ class Selector
     {
         const auto p = static_cast<unsigned>(pass);
         if (p == active_)
-            return phase_ == 1 || phase_ == 2;
+            return (phase_ == 1 || phase_ == 2) != StartEnabled();
         return (lastSeen_ & (1u << p)) && Enabled(p);
     }
 
@@ -122,7 +122,7 @@ class Selector
         if (active_ == p)
         {
             source_ = source;
-            return phase_ == 1 || phase_ == 2;
+            return (phase_ == 1 || phase_ == 2) != StartEnabled();
         }
         return Enabled(p);
     }
@@ -207,11 +207,20 @@ class Selector
         }
     }
 
-    void Decide(bool enabled) noexcept
+    // Measure the incumbent first so an interrupted shadow trial doesn't
+    // repeatedly revert to two passes on entry to a busy scene.
+    bool StartEnabled() const noexcept
+    {
+        return active_ == unsigned(Pass::Stencil) && choices_[tier_][active_].enabled;
+    }
+
+    void Decide(bool enabled, bool inconclusive = false) noexcept
     {
         // A 20 FPS machine takes longer to collect the same number of frames.
         // Scale the repeat interval so calibration stays a small part of play.
-        const double cooldown = (std::max)(60000.0, (clock_ - startedAt_) * 80);
+        const double cooldown = inconclusive
+            ? (std::max)(5000.0, (clock_ - startedAt_) * 20)
+            : (std::max)(60000.0, (clock_ - startedAt_) * 80);
         if (source_ == Source::Packet)
             packetWarmupEnd_ = 0;
         choices_[tier_][active_] = {clock_ + cooldown, enabled, true};
@@ -251,10 +260,14 @@ class Selector
 
         // Stop an expensive GPU trial early, after the submission queue has drained.
         if (phase_ == 1 && step_ == warmup + 4 && std::all_of(times_.begin(), times_.begin() + 4, [&](double value) {
+                // A noisy baseline can hide a sustained two-pass penalty.
+                // Require all four frames to exceed both p90 and the median margin.
+                if (StartEnabled())
+                    return value > blocks_[0].tail && value > blocks_[0].median * 1.2;
                 return value > blocks_[0].tail * 1.3;
             }))
         {
-            Decide(false);
+            Decide(StartEnabled());
             return;
         }
         if (step_ != warmup + samples)
@@ -268,12 +281,11 @@ class Selector
         {
             // Keep the incumbent on ambiguous or opposing measurements. In
             // particular, a noisy startup must not disable single-pass shadows.
-            const bool won = Wins(blocks_[1], blocks_[0]) && Wins(blocks_[2], blocks_[3]);
-            const bool lost = Wins(blocks_[0], blocks_[1]) && Wins(blocks_[3], blocks_[2]);
-            const bool incumbent = choices_[tier_][active_].enabled;
-            Decide(won || (incumbent && !lost));
-            if (!won && !lost)
-                choices_[tier_][active_].retryAt = clock_ + (std::max)(5000.0, (clock_ - startedAt_) * 20);
+            const bool middle = Wins(blocks_[1], blocks_[0]) && Wins(blocks_[2], blocks_[3]);
+            const bool outer = Wins(blocks_[0], blocks_[1]) && Wins(blocks_[3], blocks_[2]);
+            const bool inconclusive = !middle && !outer;
+            const bool winner = StartEnabled() ? outer : middle;
+            Decide(inconclusive ? choices_[tier_][active_].enabled : winner, inconclusive);
         }
     }
 
