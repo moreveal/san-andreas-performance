@@ -56,6 +56,8 @@ Camera routes and durations differed. Matching 162 one-to-one pairs by camera po
 
 An earlier off segment recorded a 4.96 s pause, including 4.95 s after ShowRaster returned. Both modes also showed occasional delays before ShowRaster. The trace cannot identify the responsible call. Backend-specific comparisons, low-end hardware, dense player crowds and compatibility with CEF, ENB and ReShade still need verification.
 
+A separate 2560×1440 trace on a modified installation recorded 27 stalls over 50 ms across 26,568 intervals, including seven with optimizations disabled. The longest interval was 835.53 ms with 46.88 ms of main-thread CPU time. The world optimization declined an incompatible render callback. The cause of the waits remains open.
+
 ### CPU microbenchmarks
 
 On an i7-14700KF (Win32 Release, seed 42), sorting 1,000 shuffled SA-MP object keys took 31.1–32.5 µs at p95 with comparison sort and 7.0 µs with stable radix sort (three alternating pairs of 2,048 samples). SAP keeps comparison sort for small or nearly ordered lists. This measures key sorting only. Live activation and frame-time impact remain unverified.

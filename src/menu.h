@@ -23,6 +23,9 @@ inline bool testDown{};
 inline unsigned long long testClock{};
 inline float testRate{};
 inline unsigned testPage{};
+#ifdef SAP_PROFILE
+void TestLaunch(const wchar_t* file);
+#endif
 inline bool testRussian{};
 #endif
 bool UseRussian(const wchar_t* language, unsigned short locale) noexcept;

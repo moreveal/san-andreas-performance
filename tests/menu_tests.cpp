@@ -193,6 +193,17 @@ int main()
     click(60,166);
     if (sap_menu::recording.load()) return 42;
     click(370,166);
+    wchar_t directory[MAX_PATH]{}, temp[MAX_PATH]{};
+    if (!GetTempPathW(MAX_PATH, directory) || !GetTempFileNameW(directory, L"SAP", 0, temp)) return 45;
+    sap_menu::TestLaunch(temp);
+    click(395,514);
+    if (sap_menu::recording.load()) return 46;
+    sap_menu::TestLaunch(temp);
+    if (!sap_menu::recording.exchange(false)) return 47;
+    sap_menu::TestLaunch(temp);
+    if (sap_menu::recording.load()) return 48;
+    sap_menu::TestLaunch(L"");
+    DeleteFileW(temp);
     features::Set(features::Visible);
     click(120,270);
     if (features::Allowed(features::Visible)) return 43;

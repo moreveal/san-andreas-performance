@@ -8,6 +8,8 @@ Install only one copy. Keep the existing INI and D3D9 backend.
 
 Open **Ctrl+F12**, click **Start recording**, close the menu and play. Click a row with a switch to change just that optimization for the current process. The master switch remains independent. Menu time and time outside the game are excluded. Resume play after each change. Click **Stop recording** and allow two seconds for the background writer before quitting.
 
+For startup stalls, expand **Diagnostics** and enable **Record next launch** before exiting. DEV clears the one-shot INI setting before starting capture at the next service boundary. A read-only configuration prevents arming. Menu and background intervals remain excluded. The summary records SAP installation duration, the gap to the first service boundary and the time from that boundary to recorder initialization. It cannot observe work before the ASI loads.
+
 The DEV build saves two CSV files per process under **Documents / GTA San Andreas User Files / SAP**. If the directory is unavailable it uses the Windows temporary directory. Capture starts off. There is no network upload, video, audio, screen capture, chat, player name or server address in these files.
 
 - `SAP-YYYYMMDD-HHMMSS-PID.csv` contains window summaries, disabled feature names, hook status and timing samples. A blank 1% low means fewer than 100 intervals in that window.
@@ -46,8 +48,11 @@ In the frame CSV, process_at_us, stencil_at_us and show_at_us mark the first ent
   Use sum(frames)/sum(seconds) across rows. Do not average percentiles.
 - FPS is measured between existing ServiceFrame calls. It includes game work and waits.
   This is neither a GPU timer nor an independent count of displayed frames.
-  Changes in focus, resolution or mode discard the transition interval. Gaps of
-  five seconds or more are excluded. Menus and loading can still be counted.
+  Changes in focus, resolution or mode discard the transition interval. Foreground
+  gaps of five seconds or more are retained, including possible loading pauses.
+- process_read_ops and process_read_bytes are process-wide I/O deltas across all
+  threads. They include cached and non-disk reads. A blank indicates unavailable
+  counters. A burst alone cannot identify a file or prove a storage stall.
 - Percentiles and over8/over33 use all valid frame intervals. nearby/lods are
   mean visible-list counts at the frame boundary. dropped counts lost frames
   when the writer was busy or unavailable at a window boundary.

@@ -88,6 +88,25 @@ void LoadFonts(float next)
 bool russian{};
 wchar_t iniPath[MAX_PATH]{};
 bool saveFailed{};
+#ifdef SAP_PROFILE
+bool nextLaunch{}, armFailed{};
+
+bool SetNextLaunch(bool arm)
+{
+    if (!iniPath[0] || !WritePrivateProfileStringW(L"DEV", L"RecordNextLaunch", arm ? L"1" : nullptr, iniPath))
+        return false;
+    nextLaunch = arm;
+    return true;
+}
+
+void ConsumeNextLaunch()
+{
+    if (GetPrivateProfileIntW(L"DEV", L"RecordNextLaunch", 0, iniPath) != 1) return;
+    // Fail closed on read-only configs. Never start a persistent recording.
+    armFailed = !SetNextLaunch(false);
+    if (!armFailed) recording.store(true);
+}
+#endif
 
 void SelectLanguage(bool ru)
 {
@@ -208,7 +227,7 @@ void Panel()
     constexpr float w=432, languages=302;
 #ifdef SAP_PROFILE
     static bool expanded=false;
-    const float h=expanded?502.f:192.f;
+    const float h=expanded?534.f:192.f;
 #else
     constexpr float h=176;
 #endif
@@ -360,6 +379,13 @@ void Panel()
         else d->AddCircleFilled(pt(mark,y+14),3*s,color);
     }
     box(16,452,416,453,edge);
+    const bool armHover=hit(10,497,412,34);
+    if(armHover && click) armFailed=!SetNextLaunch(!nextLaunch);
+    box(16,496,416,497,edge);
+    text(16,505,armFailed?tr("Ошибка записи INI","Cannot update INI"):
+          tr("Записать следующий запуск","Record next launch"),regular,armFailed?amber:armHover?mint:fg);
+    box(380,505,416,523,nextLaunch?mint:muted,9);
+    d->AddCircleFilled(pt(nextLaunch?407.f:389.f,514),7*s,card);
     const auto hint=[&](const char* tip) {
         d->AddText(regular,regular->FontSize,pt(16,459),muted,tip,nullptr,400*s);
     };
@@ -430,6 +456,14 @@ void Panel()
 
 } // namespace
 
+#if defined(SAP_MENU_TEST) && defined(SAP_PROFILE)
+void TestLaunch(const wchar_t* file)
+{
+    wcscpy_s(iniPath, file);
+    if (iniPath[0]) ConsumeNextLaunch();
+}
+#endif
+
 bool UseRussian(const wchar_t* language, unsigned short locale) noexcept
 {
     if (!_wcsicmp(language, L"ru")) return true;
@@ -445,6 +479,9 @@ void Configure(void* module) noexcept
     {
         wcscpy_s(iniPath+n-4, 5, L".ini");
         GetPrivateProfileStringW(L"Menu", L"Language", L"auto", language, 16, iniPath);
+#ifdef SAP_PROFILE
+        ConsumeNextLaunch();
+#endif
     }
     else iniPath[0]=0;
     russian = UseRussian(language, GetUserDefaultUILanguage());
