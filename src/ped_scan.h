@@ -2,6 +2,9 @@
 
 namespace crowd
 {
+#ifdef SAP_BENCHMARK
+inline bool sparsePrune{};
+#endif
 void MinSectorX();
 void MinSectorY();
 void MaxSectorX();

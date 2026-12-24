@@ -1635,6 +1635,8 @@ void Install(HMODULE module) noexcept
 #ifdef SAP_BENCHMARK
     sap_benchmark::instrumentationOnly = sap_benchmark::ReplayConfigured() &&
         settings::Read(module, L"Benchmark", L"InstrumentationOnly") == 1;
+    crowd::sparsePrune = sap_benchmark::ReplayConfigured() &&
+        settings::Read(module, L"Benchmark", L"SparsePrune") == 1;
     const auto probeMode = settings::Read(module, L"Benchmark", L"ProbePackets");
     frame_tuning::probePackets = probeMode <= 3 ? probeMode : 0;
     if (frame_tuning::probePackets) sap_benchmark::BootMarker("packet_diagnostic");
