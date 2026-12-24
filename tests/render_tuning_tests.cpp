@@ -12,6 +12,7 @@ namespace
 {
 using frame_tuning::Pass;
 using frame_tuning::Selector;
+using frame_tuning::Source;
 
 void Check(bool value, const char* message)
 {
@@ -109,44 +110,52 @@ void TestSplitDecisions()
     Check(!choice.Use(Pass::World), "Retry a previously successful choice");
 }
 
-void TestLayerWarmup()
+void TestCacheWarmup()
 {
-    for (auto pass : {Pass::World, Pass::Lod})
+    struct Case { Pass pass; Source source; };
+    for (auto [pass, source] : {Case{Pass::World, Source::Layer}, Case{Pass::Lod, Source::Layer},
+                                Case{Pass::Grass, Source::Grass}, Case{Pass::World, Source::Packet},
+                                Case{Pass::Lod, Source::Packet}, Case{Pass::Alpha, Source::Packet},
+                                Case{Pass::WorldEarly, Source::Packet}, Case{Pass::LodEarly, Source::Packet},
+                                Case{Pass::AlphaEarly, Source::Packet}})
     {
         Selector delayed;
         unsigned attempts = 0;
         for (unsigned frame = 0; frame < 250; ++frame)
         {
-            const bool use = delayed.Use(pass, true);
+            const bool use = delayed.Use(pass, source);
             if (use && ++attempts >= 29)
-                delayed.LayerReused(pass);
+                delayed.Reused(pass, source);
             delayed.FinishFrame(!use ? 10 : attempts < 29 ? 15 : 6, 600);
         }
-        Check(delayed.Stable(pass), "A delayed bake must not trigger the four-frame slow-path cutoff");
+        Check(delayed.Stable(pass), "A delayed cache hit must not trigger the four-frame slow-path cutoff");
 
         Selector unavailable;
+        const auto independent = pass == Pass::Grass ? Pass::World : Pass::Grass;
         unsigned cold = 0;
         for (unsigned frame = 0; frame < 350; ++frame)
         {
-            const bool use = unavailable.Use(pass, true);
+            const bool use = unavailable.Use(pass, source);
             if (use)
                 ++cold;
-            const bool grass = unavailable.Use(Pass::Grass);
-            unavailable.LayerReused(pass == Pass::World ? Pass::Lod : Pass::World);
-            unavailable.FinishFrame(grass || use ? 6 : 10, 600);
+            const bool other = unavailable.Use(independent);
+            unavailable.Reused(pass, source == Source::Packet ? Source::Layer : Source::Packet);
+            if (pass == Pass::WorldEarly)
+                unavailable.Reused(Pass::World, Source::Packet);
+            unavailable.FinishFrame(other || use ? 6 : 10, 600);
         }
-        Check(cold == 36 && !unavailable.Stable(pass) && unavailable.Stable(Pass::Grass),
-              "A missing layer cannot win or starve independent passes");
+        Check(cold == 36 && !unavailable.Stable(pass) && unavailable.Stable(independent),
+              "A missing cache hit cannot win or starve independent passes");
 
         Selector slow;
         for (unsigned frame = 0; frame < 150; ++frame)
         {
-            const bool use = slow.Use(pass, true);
+            const bool use = slow.Use(pass, source);
             if (use)
-                slow.LayerReused(pass);
+                slow.Reused(pass, source);
             slow.FinishFrame(use ? 15 : 10, 600);
         }
-        Check(!slow.Use(pass, true), "Keep early rejection for costly warm layers");
+        Check(!slow.Use(pass, source), "Keep early rejection for costly warm caches");
     }
 }
 
@@ -440,7 +449,7 @@ int main()
     TestStaticRuns();
     TestGainMeter();
     TestSplitDecisions();
-    TestLayerWarmup();
+    TestCacheWarmup();
     TestDependentTuning();
     TestEarlyReplayState();
     TestNoisyFrames();

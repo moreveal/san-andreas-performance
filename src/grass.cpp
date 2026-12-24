@@ -325,15 +325,12 @@ IDirect3DDevice9* backendDevice = nullptr;
 bool KnownDevice(IDirect3DDevice9* device) noexcept
 {
     static IDirect3DDevice9* checkedDevice = nullptr;
-    static unsigned retry = 0;
-    if (device == checkedDevice && retry)
-    {
-        --retry;
+    static ULONGLONG retryAt = 0;
+    if (device == checkedDevice && retryAt && GetTickCount64() < retryAt)
         return false;
-    }
 
     checkedDevice = device;
-    retry = 0;
+    retryAt = 0;
     route::Regions memory;
     if (!backendDevice || !deviceRoute.Intact(device, backendDevice, memory))
     {
@@ -343,14 +340,14 @@ bool KnownDevice(IDirect3DDevice9* device) noexcept
             caps.VertexShaderVersion < D3DVS_VERSION(3, 0) || caps.MaxVertexShaderConst < kShaderRegisters)
         {
             backendDevice = nullptr;
-            retry = 120;
+            retryAt = GetTickCount64() + 2000;
             return false;
         }
     }
     const bool valid =
         assets::ResetReady() && deviceRoute.CallbacksIdle(memory) && assets::DeviceHooksIntact(backendDevice);
     if (!valid)
-        retry = 120;
+        retryAt = GetTickCount64() + 2000;
     return valid;
 }
 
@@ -447,6 +444,11 @@ class RenderPass
     RenderPass(IDirect3DDevice9& device, IDirect3DVertexShader9& shader) noexcept : device_(device), shader_(shader) {}
     ~RenderPass()
     {
+        if (batched_)
+        {
+            features::UsedOnce(features::Grass);
+            frame_tuning::Reused(frame_tuning::Pass::Grass, frame_tuning::Source::Grass);
+        }
         if (constantsSaved_)
             device_.SetVertexShaderConstantF(0, savedConstants_.data(), kShaderRegisters);
     }
@@ -523,7 +525,7 @@ class RenderPass
         const assets::CacheLease lease(kGrass, resources->Revision());
         const bool rendered = count_ > 1 && lease && Replay(geometry);
         if (rendered)
-            features::UsedOnce(features::Grass);
+            batched_ = true;
         else
         {
             const auto& draw = geometry.draw;
@@ -584,6 +586,7 @@ class RenderPass
     D3DMATRIX view_{};
     D3DMATRIX projection_{};
     unsigned count_ = 0;
+    bool batched_ = false;
     bool constantsSaved_ = false;
     bool flushing_ = false;
 };
@@ -636,8 +639,8 @@ void Render(ValidateRenderCode validate) noexcept
     plantCandidates = &candidates;
     auto* device = Game<IDirect3DDevice9*>(0xC97C28);
     IDirect3DVertexShader9* shader = nullptr;
-    if (dense && device && frame_tuning::Use(frame_tuning::Pass::Grass) && !assets::beforeResourceWrite && KnownDevice(device) && validate() &&
-        NativeRenderState(*device))
+    if (dense && device && frame_tuning::Use(frame_tuning::Pass::Grass, frame_tuning::Source::Grass) &&
+        !assets::beforeResourceWrite && KnownDevice(device) && validate() && NativeRenderState(*device))
     {
         if (!resources)
             resources = new (std::nothrow) ResourceCache;

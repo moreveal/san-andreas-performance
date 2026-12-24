@@ -77,9 +77,15 @@ eligible frames for successful composition of an existing layer. The first
 hit starts the normal warmup. Later misses count toward the measured cost.
 No hit defers the trial for five seconds without recording a loss. Failed
 device initialization backs off for two wall-clock seconds independently
-of selector activity. Packet trials keep their original schedule.
+of selector activity.
+
+Grass and packet trials use the same bounded wait. Grass reports the first
+successful multi-blade draw per pass. The private recorder reports a hit
+only after successful submission. Normal replay while learning an early
+key cannot start an early trial. A baked-layer fallback cannot start a
+packet trial. Visible, LOD and alpha use distinct signals.
 
 The saved traces do not record trial phases or rejection reasons. They
 cannot establish that early rejection caused the zero selection counts.
-Synthetic selector tests cover delayed, absent and expensive reuse on both
-passes. No game benchmark was run for this change.
+Synthetic selector tests cover delayed, absent and expensive reuse across
+all nine combinations of pass and cache type.

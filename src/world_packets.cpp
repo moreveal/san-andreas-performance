@@ -1,9 +1,9 @@
 #include "world_compat.h"
 #include "features.h"
 #include "menu.h"
+#include "frame_tuning.h"
 #ifdef SAP_BENCHMARK
 #include "boot_marker.h"
-#include "frame_tuning.h"
 #include <cstdio>
 #endif
 #include "profile.h"
@@ -677,8 +677,13 @@ class Recorder;
 thread_local Recorder* recorder = nullptr;
 void ResourceWrite() noexcept;
 
-void RecordPlayback(Pass pass) noexcept
+void RecordPlayback(Pass pass, bool early) noexcept
 {
+    using Trial = frame_tuning::Pass;
+    const auto trial = pass == Pass::Lod ? (early ? Trial::LodEarly : Trial::Lod)
+                     : pass == Pass::Alpha ? (early ? Trial::AlphaEarly : Trial::Alpha)
+                                           : (early ? Trial::WorldEarly : Trial::World);
+    frame_tuning::Reused(trial, frame_tuning::Source::Packet);
     features::UsedOnce(features::Packets);
     if (assets::FullObservation()) features::UsedOnce(features::Assets);
     features::UsedOnce(pass == Pass::Lod ? features::Lod : pass == Pass::Alpha ? features::Alpha : features::Visible);
@@ -784,7 +789,7 @@ class Recorder
                                 SAP_EVENT(Fast);
                                 SAP_PACKET_STAGE("packet_early_played");
                                 features::UsedOnce(features::Early);
-                                RecordPlayback(pass);
+                                RecordPlayback(pass, true);
                             }
                         }
                         return consumed;
@@ -851,7 +856,7 @@ class Recorder
                         SAP_EVENT(Normal);
                         SAP_PACKET_STAGE("packet_normal_played");
                         features::UsedOnce(features::Replay);
-                        RecordPlayback(job.pass);
+                        RecordPlayback(job.pass, false);
                     }
                 }
                 if (FAILED(result))

@@ -19,6 +19,9 @@ enum class Pass : unsigned
     Count
 };
 
+// A packet trial can fall back to a baked layer in the same pass.
+enum class Source { Immediate, Layer, Packet, Grass };
+
 // One trial at a time. Measure complete frames so time queued on the GPU and
 // work done before submission both count towards the decision.
 class Selector
@@ -54,13 +57,13 @@ class Selector
         active_ = passes;
     }
 
-    void LayerReused(Pass pass) noexcept
+    void Reused(Pass pass, Source source) noexcept
     {
-        if (active_ == static_cast<unsigned>(pass))
+        if (active_ == static_cast<unsigned>(pass) && source_ == source)
             reused_ = true;
     }
 
-    bool Use(Pass pass, bool layer = false) noexcept
+    bool Use(Pass pass, Source source = Source::Immediate) noexcept
     {
         const auto p = static_cast<unsigned>(pass);
         seen_ |= 1u << p;
@@ -69,7 +72,7 @@ class Selector
             return false;
         if (active_ == p)
         {
-            layerTrial_ = layer;
+            source_ = source;
             return phase_ == 1 || phase_ == 2;
         }
         const auto& current = choices_[tier_][p];
@@ -125,7 +128,8 @@ class Selector
                 startedAt_ = clock_;
                 initialCount_ = entities;
                 step_ = phase_ = waiting_ = 0;
-                layerTrial_ = reused_ = false;
+                source_ = Source::Immediate;
+                reused_ = false;
                 break;
             }
         }
@@ -166,10 +170,9 @@ class Selector
 
     void Measure(double ms) noexcept
     {
-        // A baked layer needs a stable camera, watched spans and a bake.
-        // Wait for actual reuse, then let queued work drain as usual. Keep
-        // subsequent misses in the measured cost. Packet trials never wait.
-        if (layerTrial_ && (phase_ == 1 || phase_ == 2) && !step_ && !reused_)
+        // Start each candidate block on actual reuse. Later misses still
+        // count, including native callbacks and cache invalidation costs.
+        if (source_ != Source::Immediate && (phase_ == 1 || phase_ == 2) && !step_ && !reused_)
         {
             if (++waiting_ >= 36)
             {
@@ -218,14 +221,15 @@ class Selector
     double clock_ = 0, startedAt_ = 0;
     unsigned tier_ = 0, active_ = passes, next_ = 0, seen_ = 0, initialCount_ = 0;
     unsigned phase_ = 0, step_ = 0, waiting_ = 0;
-    bool layerTrial_ = false, reused_ = false;
+    Source source_ = Source::Immediate;
+    bool reused_ = false;
 };
 
 #ifdef SAP_BENCHMARK
 inline unsigned probePackets = 0;
 inline unsigned probePhase = 0;
 #endif
-bool Use(Pass pass, bool layer = false) noexcept;
-void LayerReused(Pass pass) noexcept;
+bool Use(Pass pass, Source source = Source::Immediate) noexcept;
+void Reused(Pass pass, Source source) noexcept;
 void BeginFrame() noexcept;
 } // namespace frame_tuning

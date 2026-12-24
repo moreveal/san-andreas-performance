@@ -1213,7 +1213,8 @@ class Renderer
             }
             if (used)
             {
-                frame_tuning::LayerReused(pass_ == Pass::Lod ? frame_tuning::Pass::Lod : frame_tuning::Pass::World);
+                frame_tuning::Reused(pass_ == Pass::Lod ? frame_tuning::Pass::Lod : frame_tuning::Pass::World,
+                                     frame_tuning::Source::Layer);
                 features::UsedOnce(pass_ == Pass::Lod ? features::Lod : features::Visible);
                 VisitStock(List(), span.begin, span.end);
                 return;
@@ -1617,8 +1618,10 @@ unsigned __cdecl RenderVisible(unsigned index, const void* loopFrame, const void
         const bool recording = world_packets::Recording();
         if (!recording && !gate.Ready())
             return index;
-        const bool packets = frame_tuning::Use(frame_tuning::Pass::World, !recording);
-        const bool early = recording && assets::FullObservation() && frame_tuning::Use(frame_tuning::Pass::WorldEarly);
+        const auto source = recording ? frame_tuning::Source::Packet : frame_tuning::Source::Layer;
+        const bool packets = frame_tuning::Use(frame_tuning::Pass::World, source);
+        const bool early = recording && assets::FullObservation() &&
+                           frame_tuning::Use(frame_tuning::Pass::WorldEarly, frame_tuning::Source::Packet);
         if (!packets && !early)
             return index;
         Regions memory;
@@ -1707,8 +1710,10 @@ bool __cdecl RenderLods() noexcept
     const bool recording = world_packets::Recording();
     if (!recording && !gate.Ready())
         return false;
-    const bool packets = frame_tuning::Use(frame_tuning::Pass::Lod, !recording);
-    const bool early = recording && assets::FullObservation() && frame_tuning::Use(frame_tuning::Pass::LodEarly);
+    const auto source = recording ? frame_tuning::Source::Packet : frame_tuning::Source::Layer;
+    const bool packets = frame_tuning::Use(frame_tuning::Pass::Lod, source);
+    const bool early = recording && assets::FullObservation() &&
+                       frame_tuning::Use(frame_tuning::Pass::LodEarly, frame_tuning::Source::Packet);
     if (!packets && !early)
         return false;
     if (recording && lodPackets.Prepare(Pass::Lod, count, early))
@@ -1863,8 +1868,9 @@ bool __cdecl RenderAlphaPackets() noexcept
     auto* next = Game<const AlphaLink*>(0xC88140);
     if (!alphaPacketsInstalled || !world_packets::Recording() || !performance::IsEnabled() || next == head)
         return false;
-    const bool packets = frame_tuning::Use(frame_tuning::Pass::Alpha);
-    const bool early = assets::FullObservation() && frame_tuning::Use(frame_tuning::Pass::AlphaEarly);
+    const bool packets = frame_tuning::Use(frame_tuning::Pass::Alpha, frame_tuning::Source::Packet);
+    const bool early = assets::FullObservation() &&
+                       frame_tuning::Use(frame_tuning::Pass::AlphaEarly, frame_tuning::Source::Packet);
     if (!packets && !early)
         return false;
     AlphaPlan plan;
