@@ -425,10 +425,6 @@ class MatrixPalette
         for (UINT i=0; i<2; ++i)
             if (FAILED(device->GetStreamSourceFreq(i, &frequency)) || frequency != 1) return E_FAIL;
         started = true;
-#ifdef SAP_BENCHMARK
-        auto& totals = sap_profile::current.rigid;
-        ++totals.plays;
-#endif
         HRESULT result = D3D_OK;
         const auto use = [&](HRESULT status) {
             if (FAILED(status))
@@ -464,10 +460,6 @@ class MatrixPalette
                 bind(g.material);
                 for (const auto& [slot, id] : g.binds)
                     use(device->SetTransform(D3DTS_WORLDMATRIX(slot), &transforms_[id]));
-#ifdef SAP_BENCHMARK
-                totals.draws += unsigned(g.draws.size());
-                ++totals.batches;
-#endif
                 if (FAILED(result)) break;
                 use(device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, g.minimum, g.count, g.start, g.triangles));
             }

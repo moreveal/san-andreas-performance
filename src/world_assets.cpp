@@ -1,7 +1,4 @@
 #include "world_compat.h"
-#ifdef SAP_BENCHMARK
-#include "boot_marker.h"
-#endif
 #include "menu.h"
 #include "world_assets.h"
 #include "world_packets/buffer_capture.h"
@@ -940,13 +937,6 @@ HRESULT WINAPI LockBuffer(Buffer* buffer, UINT offset, UINT size, void** data, D
         // Observe the mutation but never read back their mapped upload memory.
         const bool available = !presenting && SUCCEEDED(result) && data;
         mirror->CompleteLock(buffer, capture, SUCCEEDED(result), available ? *data : nullptr);
-#ifdef SAP_BENCHMARK
-        if (presenting && writing)
-        {
-            static const bool noted = [] { sap_benchmark::BootMarker("presentation_lock_invalidated"); return true; }();
-            (void)noted;
-        }
-#endif
     }
     if (writing && FAILED(result))
         tracker.End(buffer, Kind);
@@ -1152,15 +1142,6 @@ bool ReleaseDeviceHooks(IDirect3DDevice9* device, bool shared) noexcept
         const auto& hook = gpuHooks[i];
         if (*hook.slot != hook.detour && *hook.slot != *hook.original)
         {
-#ifdef SAP_BENCHMARK
-            static const bool noted = [i] {
-                char line[64]{};
-                sprintf_s(line, "packet_release_foreign_slot_%u", i);
-                sap_benchmark::BootMarker(line);
-                return true;
-            }();
-            (void)noted;
-#endif
             return false;
         }
     }
@@ -1219,13 +1200,6 @@ bool RestoreDeviceHooks(IDirect3DDevice9* device) noexcept
         const auto& hook = gpuHooks[i];
         if (*hook.slot != hook.detour && (!deviceSlot(hook) || *hook.slot != *hook.original))
         {
-#ifdef SAP_BENCHMARK
-            const auto code = world_packets::device_route::Region(*hook.slot, 1, true);
-            const auto prior = world_packets::device_route::Region(*hook.original, 1, true);
-            char line[80]{};
-            sprintf_s(line, "packet_observer_conflict_%u_same_owner_%u", i, unsigned(code == prior));
-            sap_benchmark::BootMarker(line);
-#endif
             return false;
         }
     }

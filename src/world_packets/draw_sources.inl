@@ -85,20 +85,6 @@ struct MirroredSources
                     !copy.Read(elements.data(), count))
                 {
                     SAP_PACKET_STAGE("freeze_layout");
-#ifdef SAP_BENCHMARK
-                    static const bool logged = [&] {
-                        for (unsigned j = 0; j < count && j < elements.size(); ++j)
-                        {
-                            const auto& e = elements[j];
-                            char msg[100];
-                            sprintf_s(msg,"layout_stream_%u_offset_%u_type_%u_usage_%u_index_%u",
-                                      e.Stream,e.Offset,e.Type,e.Usage,e.UsageIndex);
-                            sap_benchmark::BootMarker(msg);
-                        }
-                        return true;
-                    }();
-                    (void)logged;
-#endif
                     return false;
                 }
                 layout = &layouts_.emplace_back(current.declaration, copy).second;
@@ -117,22 +103,6 @@ struct MirroredSources
                 if (!Remember(current.streams[attribute.stream].buffer))
                 {
                     SAP_PACKET_STAGE("freeze_vertex");
-#ifdef SAP_BENCHMARK
-                    static const bool noted = [&] {
-                        const auto* raw = current.streams[attribute.stream].buffer;
-                        auto* vb = static_cast<IDirect3DVertexBuffer9*>(const_cast<void*>(raw));
-                        D3DVERTEXBUFFER_DESC desc{};
-                        if (vb && SUCCEEDED(vb->GetDesc(&desc)))
-                        {
-                            char msg[120];
-                            sprintf_s(msg,"missing_stream_%u_size_%u_usage_%u_fvf_%u_pool_%u",
-                                      attribute.stream,desc.Size,desc.Usage,desc.FVF,static_cast<unsigned>(desc.Pool));
-                            sap_benchmark::BootMarker(msg);
-                        }
-                        return true;
-                    }();
-                    (void)noted;
-#endif
                     return false;
                 }
             recorded = current;

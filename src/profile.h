@@ -10,23 +10,8 @@ enum Metric { Service, Visible, Lod, Alpha, Grass, Stencil, Text, Show, Wait, Pr
               Ranges, Capture, Replay, Early, Played, TextCalls, TextHits, ShowCalls, WaitCalls, Count };
 enum Event { Trial, SizeSkip, DeviceSkip, LoopSkip, ContractSkip, PipelineSkip, SceneSkip, ObjectSkip,
              MaterialSkip, Eligible, ShortRun, Accepted, BeginJob, StateSkip, Stock, CaptureJob, Matched, Normal, Fast, NoRecorder, ResetPending, CallbacksBusy, RouteLost, Events };
-#ifdef SAP_BENCHMARK
-struct RigidCounters
-{
-    unsigned plays{}, draws{}, batches{};
-    void Add(const RigidCounters& r) noexcept
-    {
-        plays += r.plays;
-        draws += r.draws;
-        batches += r.batches;
-    }
-};
-#endif
 struct Frame
 {
-#ifdef SAP_BENCHMARK
-    RigidCounters rigid;
-#endif
     unsigned event[Events]{};
     long long value[Count]{};
     long long ticks{};

@@ -7,14 +7,6 @@
 #include "world_packets.h"
 #endif
 #include "world_packets/buffer_capture.h"
-#ifdef SAP_BENCHMARK
-#include "benchmark_runtime.h"
-#include "snapshot.h"
-#include "boot_marker.h"
-#include "frame_cost.h"
-#include "user_directory.h"
-#include "game_window.h"
-#endif
 
 #include "performance_mode.h"
 #include "world_packets/device_route.h"
@@ -143,10 +135,6 @@ void Drain() noexcept
 
 bool Foreground() noexcept
 {
-#ifdef SAP_BENCHMARK
-    if (sap_benchmark::Probe())
-        return queue.window && !IsIconic(queue.window);
-#endif
     DWORD owner{};
     GetWindowThreadProcessId(GetForegroundWindow(), &owner);
     return owner == GetCurrentProcessId() && queue.window && !IsIconic(queue.window);
@@ -180,10 +168,6 @@ HRESULT WINAPI Present(IDirect3DDevice9* device, const RECT* source, const RECT*
         queue.pending = false;
         return queue.native(device, source, destination, window, dirty);
     }
-#ifdef SAP_BENCHMARK
-    if (features::Get(features::Present) != features::Used)
-        sap_benchmark::BootMarker("present_queued");
-#endif
     features::UsedOnce(features::Present);
     return D3D_OK;
 }
@@ -375,40 +359,6 @@ void BindDevice(IDirect3DDevice9* game) noexcept
     queue.owner.store(GetCurrentThreadId(), std::memory_order_relaxed);
 }
 
-#ifdef SAP_BENCHMARK
-// Check immediately before presentation. Querying the backbuffer at the next
-// frame boundary would drain an outstanding native Present and skew timings.
-bool ReplaySurfaceMatches(IDirect3DDevice9* device, const D3DPRESENT_PARAMETERS& settings) noexcept
-{
-    IDirect3DSurface9* surface = nullptr;
-    if (!device || FAILED(device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &surface)) || !surface)
-        return false;
-    D3DSURFACE_DESC desc{};
-    const auto described = surface->GetDesc(&desc);
-    surface->Release();
-    IDirect3DSwapChain9* chain = nullptr;
-    if (FAILED(described) || FAILED(device->GetSwapChain(0, &chain)) || !chain)
-        return false;
-    D3DPRESENT_PARAMETERS actual{};
-    const auto parameters = chain->GetPresentParameters(&actual);
-    chain->Release();
-    D3DVIEWPORT9 viewport{};
-    const auto view = device->GetViewport(&viewport);
-    D3DMATRIX matrices[2]{};
-    static_assert(sizeof(matrices) == sizeof(sap_benchmark::cameraMatrices));
-    if (FAILED(device->GetTransform(D3DTS_VIEW, matrices)) ||
-        FAILED(device->GetTransform(D3DTS_PROJECTION, matrices + 1)))
-        return false;
-    std::memcpy(sap_benchmark::cameraMatrices, matrices, sizeof(matrices));
-    return SUCCEEDED(parameters) && SUCCEEDED(view) &&
-           !viewport.X && !viewport.Y && viewport.Width == desc.Width && viewport.Height == desc.Height &&
-           desc.Width == sap_benchmark::replayWidth && desc.Height == sap_benchmark::replayHeight &&
-           settings.BackBufferWidth == desc.Width && settings.BackBufferHeight == desc.Height &&
-           desc.Format == D3DFMT_A8R8G8B8 && desc.MultiSampleType == D3DMULTISAMPLE_NONE &&
-           actual.Windowed && actual.SwapEffect == D3DSWAPEFFECT_DISCARD && actual.BackBufferCount == 1 &&
-           actual.PresentationInterval == D3DPRESENT_INTERVAL_IMMEDIATE;
-}
-#endif
 
 BOOL ShowRaster(const ShowHook& hook, void* raster, int display, char flags) noexcept
 {
@@ -451,22 +401,6 @@ BOOL ShowRaster(const ShowHook& hook, void* raster, int display, char flags) noe
         Drain();
         sap_menu::Draw(device);
     }
-#ifdef SAP_BENCHMARK
-    const bool comparable = !sap_benchmark::ReplayConfigured() || ReplaySurfaceMatches(device, settings);
-    static const bool rasterObserved = [] { sap_benchmark::BootMarker("show_raster"); return true; }();
-    (void)rasterObserved;
-    // GPU readback changes timings, so it is only available in a separate
-    // diagnostic invocation with the benchmark observation mode inactive.
-    if ((!sap_benchmark::Active() || sap_benchmark::ValidationOnly()) &&
-        sap_benchmark::WantsSnapshot(Game<unsigned>(0xB7CB4C)))
-    {
-        Drain();
-        sap_benchmark::CaptureSnapshot(device);
-    }
-#endif
-#ifdef SAP_BENCHMARK
-    if (sap_benchmark::Detailed()) sap_cost::Mark(sap_cost::Present);
-#endif
     const auto showing = queue.showing;
     queue.showing = true;
     const bool nested = world_layer::assets::presenting;
@@ -474,14 +408,8 @@ BOOL ShowRaster(const ShowHook& hook, void* raster, int display, char flags) noe
     const auto result = hook.get_trampoline()(raster, display, flags);
     world_layer::assets::presenting = nested;
     queue.showing = showing;
-#ifdef SAP_BENCHMARK
-    if (sap_benchmark::Detailed()) sap_cost::Mark(sap_cost::Between);
-#endif
     if (result && !showing)
         sap_menu::GameFrameShown();
-#ifdef SAP_BENCHMARK
-    sap_benchmark::ShowRaster(comparable && result != FALSE);
-#endif
     return result;
 }
 
@@ -495,264 +423,10 @@ void DrainBeforeShutdown(const LifecycleHook& hook)
     hook.get_trampoline()();
 }
 
-#ifdef SAP_BENCHMARK
-using BenchmarkRasterInitHook = kthook::kthook_simple<bool(__cdecl*)()>;
-HWND benchmarkWindow{};
-
-bool ResizeFixtureClient(HWND window, LONG width, LONG height) noexcept
-{
-    RECT client{}, outer{};
-    if (!GetClientRect(window, &client) || !GetWindowRect(window, &outer))
-        return false;
-    const LONG deltaX = width - (client.right - client.left);
-    const LONG deltaY = height - (client.bottom - client.top);
-    if (!deltaX && !deltaY)
-        return true;
-    if (!SetWindowPos(window, nullptr, 0, 0, outer.right - outer.left + deltaX, outer.bottom - outer.top + deltaY,
-                      SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE) ||
-        !GetClientRect(window, &client))
-        return false;
-    if (client.right - client.left == width && client.bottom - client.top == height)
-        return true;
-    // A work-area clamp may prevent a decorated full-sized window from
-    // matching the native camera raster. This is a private fixture window.
-    const auto style = static_cast<DWORD>(GetWindowLongW(window, GWL_STYLE));
-    SetLastError(ERROR_SUCCESS);
-    if (!SetWindowLongW(window, GWL_STYLE, static_cast<LONG>((style & ~(WS_CAPTION | WS_THICKFRAME)) | WS_POPUP)) &&
-        GetLastError() != ERROR_SUCCESS)
-        return false;
-    return SetWindowPos(window, nullptr, 0, 0, width, height,
-                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_FRAMECHANGED) &&
-           GetClientRect(window, &client) && client.right - client.left == width && client.bottom - client.top == height;
-}
-
-// Only the isolated replay uses this shot. Apply after game processing and
-// before visibility, so culling, mirrors and the world use the same camera.
-void InstallReplayCamera()
-{
-    char input[256]{};
-    const auto size = GetEnvironmentVariableA("SAP_BENCHMARK_CAMERA", input, sizeof(input));
-    if (!size || size >= sizeof(input))
-        return;
-    struct Vector { float x, y, z; };
-    static Vector eye{}, forward{}, right{}, up{};
-    Vector target{};
-    if (sscanf_s(input, "%f %f %f %f %f %f", &eye.x, &eye.y, &eye.z, &target.x, &target.y, &target.z) != 6)
-        return;
-    const auto dx = target.x - eye.x, dy = target.y - eye.y, dz = target.z - eye.z;
-    const auto xy = std::hypot(dx, dy), distance = std::hypot(xy, dz);
-    if (!std::isfinite(distance) || xy < 0.01f || distance < 1.f)
-        return;
-    forward = {dx / distance, dy / distance, dz / distance};
-    // RenderWare stores the camera's right axis with the opposite
-    // handedness to the D3D view. Its orthonormalization derives at from right and up.
-    right = {-dy / xy, dx / xy, 0.f};
-    up = {-right.y * forward.z, right.x * forward.z, xy / distance};
-
-    constexpr std::uintptr_t afterProcess = 0x53E986;
-    constexpr unsigned char body[]{0xB9, 0x90, 0xBC, 0xB6, 0x00, 0xE8};
-    constexpr unsigned char copy[]{0x83, 0xEC, 0x14, 0x56, 0x57, 0x8B, 0xF9};
-    constexpr unsigned char derive[]{0x6A, 0xFF, 0x68, 0x78, 0xC7, 0x83, 0x00};
-    if (std::memcmp(reinterpret_cast<void*>(afterProcess), body, sizeof(body)) ||
-        std::memcmp(reinterpret_cast<void*>(0x50AFA0), copy, sizeof(copy)) ||
-        std::memcmp(reinterpret_cast<void*>(0x5150E0), derive, sizeof(derive)))
-        return;
-    auto hook = std::make_unique<kthook::kthook_naked>(afterProcess, [](const kthook::kthook_naked&) {
-        constexpr std::uintptr_t camera = 0xB6F028;
-        if (!sap_benchmark::MeasuringReplay() || !Game<void*>(camera + 0x954))
-            return;
-        Game<Vector>(camera + 0x974) = right;
-        Game<Vector>(camera + 0x984) = forward;
-        Game<Vector>(camera + 0x994) = up;
-        Game<Vector>(camera + 0x9A4) = eye;
-        auto* self = reinterpret_cast<void*>(camera);
-        reinterpret_cast<void(__thiscall*)(void*, bool)>(0x50AFA0)(self, true);
-        reinterpret_cast<void(__thiscall*)(void*, bool, bool)>(0x5150E0)(self, false, false);
-        static const bool applied = [] { sap_benchmark::BootMarker("fixed_camera_applied"); return true; }();
-        (void)applied;
-    }, false);
-    if (hook->install())
-        hook.release();
-}
-
-// Select the mode before psSelectDevice queries it. CameraSize later reads
-// this same RenderWare mode and can otherwise undo a backbuffer-only resize.
-void InstallReplayMode()
-{
-    if (!sap_benchmark::ReplayConfigured() || !sap_benchmark::UserDirectoryRedirected())
-        return;
-    InstallReplayCamera();
-    constexpr std::uintptr_t select = 0x7462C5;
-    constexpr unsigned char body[]{0x8B, 0x15, 0x20, 0x62, 0x8D, 0x00, 0x52, 0x8D, 0x44, 0x24, 0x18, 0x50, 0xE8};
-    if (std::memcmp(reinterpret_cast<void*>(select), body, sizeof(body)))
-        return;
-    auto hook = std::make_unique<kthook::kthook_naked>(select, [](const kthook::kthook_naked&) {
-        struct Mode { int width, height, depth, flags, refresh, format; };
-        const int count = reinterpret_cast<int(__cdecl*)()>(0x7F2CC0)();
-        const auto info = reinterpret_cast<Mode*(__cdecl*)(Mode*, int)>(0x7F2CF0);
-        for (int i = 0; i < count && count <= 4096; ++i)
-        {
-            Mode mode{};
-            if (info(&mode, i) && mode.width == sap_benchmark::replayWidth &&
-                mode.height == sap_benchmark::replayHeight && mode.depth == 32 && (mode.flags & 1))
-            {
-                Game<int>(0x8D6220) = i;
-                sap_benchmark::BootMarker("replay_renderware_mode_selected");
-                return;
-            }
-        }
-        sap_benchmark::BootMarker("replay_renderware_mode_missing");
-    }, false);
-    if (hook->install())
-        hook.release();
-}
-
-void InstallBenchmarkRasterDiagnostic()
-{
-    constexpr std::uintptr_t init = 0x5BD600;
-    constexpr unsigned char body[] = {0x83, 0xEC, 0x18, 0x53, 0x56, 0x57, 0xE8};
-    if (!sap_benchmark::UserDirectoryRedirected() ||
-        route::Region(reinterpret_cast<void*>(init), sizeof(body), true) != GetModuleHandleW(nullptr) ||
-        std::memcmp(reinterpret_cast<void*>(init), body, sizeof(body)))
-        return;
-    auto callback = [](const BenchmarkRasterInitHook& hook) {
-        char marker[128]{};
-        std::snprintf(marker, sizeof(marker), "native_raster_init_dimensions_%lu_%lu",
-                      Game<DWORD>(0xC17044), Game<DWORD>(0xC17048));
-        sap_benchmark::BootMarker(marker);
-        const auto device = Game<IDirect3DDevice9*>(kDevice);
-        const auto& params = Game<D3DPRESENT_PARAMETERS>(kParameters);
-        RECT client{};
-        const auto window = params.hDeviceWindow ? params.hDeviceWindow : Game<HWND>(0x8E2428);
-        if (window && window == benchmarkWindow && params.Windowed)
-        {
-            DWORD owner{}, foreground{};
-            GetWindowThreadProcessId(window, &owner);
-            GetWindowThreadProcessId(GetForegroundWindow(), &foreground);
-            if (owner == GetCurrentProcessId() && foreground != GetCurrentProcessId() &&
-                ResizeFixtureClient(window, static_cast<LONG>(Game<DWORD>(0xC17044)),
-                                    static_cast<LONG>(Game<DWORD>(0xC17048))))
-                sap_benchmark::BootMarker("fixture_raster_client_sized");
-        }
-        GetClientRect(window, &client);
-        std::snprintf(marker, sizeof(marker), "native_raster_client_dimensions_%ld_%ld",
-                      client.right - client.left, client.bottom - client.top);
-        sap_benchmark::BootMarker(marker);
-        if (device)
-        {
-            IDirect3DSurface9* target{};
-            D3DSURFACE_DESC description{};
-            const auto back = device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &target);
-            if (SUCCEEDED(back) && target)
-            {
-                target->GetDesc(&description);
-                target->Release();
-            }
-            std::snprintf(marker, sizeof(marker), "native_raster_backbuffer_%08lX_%u_%u_%u",
-                          static_cast<unsigned long>(back), description.Width, description.Height, description.Format);
-            sap_benchmark::BootMarker(marker);
-        }
-        const auto result = hook.get_trampoline()();
-        sap_benchmark::BootMarker(result ? "native_raster_init_ok" : "native_raster_init_failed");
-        return result;
-    };
-    auto hook = std::make_unique<BenchmarkRasterInitHook>(init, callback, false);
-    if (hook->install())
-        hook.release();
-}
-
-void ConfigureBenchmarkWindow(D3DPRESENT_PARAMETERS& settings) noexcept
-{
-    wchar_t mode[16]{}, desktopName[128]{}, inputName[128]{};
-    const auto length = GetEnvironmentVariableW(L"SAP_BENCHMARK_MODE", mode, static_cast<DWORD>(std::size(mode)));
-    if (!length || length >= std::size(mode) || !sap_benchmark::UserDirectoryRedirected())
-        return;
-    bool hidden = !std::wcscmp(mode, L"probe-hidden");
-    if (std::wcscmp(mode, L"probe") && !hidden)
-    {
-        wchar_t windowMode[16]{};
-        const auto count = GetEnvironmentVariableW(L"SAP_BENCHMARK_WINDOW", windowMode,
-                                                     static_cast<DWORD>(std::size(windowMode)));
-        if (std::wcscmp(mode, L"replay") || !count || count >= std::size(windowMode))
-            return;
-        hidden = !std::wcscmp(windowMode, L"hidden");
-        if (!hidden && std::wcscmp(windowMode, L"private"))
-            return;
-    }
-    if (!hidden)
-    {
-        const auto desktop = GetThreadDesktop(GetCurrentThreadId());
-        if (!desktop || !GetUserObjectInformationW(desktop, UOI_NAME, desktopName, sizeof(desktopName), nullptr) ||
-            std::wcsncmp(desktopName, L"SAPBench-", 9))
-            return;
-        const auto input = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
-        if (!input)
-            return;
-        const bool separate = GetUserObjectInformationW(input, UOI_NAME, inputName, sizeof(inputName), nullptr) &&
-                              _wcsicmp(desktopName, inputName);
-        CloseDesktop(input);
-        if (!separate)
-            return;
-    }
-    else if (!sap_benchmark::HiddenGameWindowPrepared())
-        return;
-    const auto window = settings.hDeviceWindow ? settings.hDeviceWindow : Game<HWND>(0x8E2428);
-    DWORD owner{}, foreground{};
-    GetWindowThreadProcessId(window, &owner);
-    GetWindowThreadProcessId(GetForegroundWindow(), &foreground);
-    if (!window || (hidden && IsWindowVisible(window)) || IsIconic(window) || owner != GetCurrentProcessId() ||
-        foreground == GetCurrentProcessId())
-        return;
-    if (!std::wcscmp(mode, L"replay"))
-    {
-        settings.BackBufferWidth = Game<DWORD>(0xC17044) = sap_benchmark::replayWidth;
-        settings.BackBufferHeight = Game<DWORD>(0xC17048) = sap_benchmark::replayHeight;
-        settings.BackBufferFormat = D3DFMT_A8R8G8B8;
-        settings.BackBufferCount = 1;
-        settings.MultiSampleType = D3DMULTISAMPLE_NONE;
-        settings.MultiSampleQuality = 0;
-        settings.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
-        if (settings.Windowed && ResizeFixtureClient(window, settings.BackBufferWidth, settings.BackBufferHeight))
-            benchmarkWindow = window;
-    }
-    if (!settings.Windowed)
-    {
-        // The private desktop cannot change the active display mode. Keep
-        // the game's D3D9 device creation and backbuffer dimensions.
-        RECT client{0, 0, static_cast<LONG>(settings.BackBufferWidth), static_cast<LONG>(settings.BackBufferHeight)};
-        const auto style = static_cast<DWORD>(GetWindowLongW(window, GWL_STYLE));
-        const auto extended = static_cast<DWORD>(GetWindowLongW(window, GWL_EXSTYLE));
-        if (!AdjustWindowRectEx(&client, style, GetMenu(window) != nullptr, extended) ||
-            !SetWindowPos(window, nullptr, 0, 0, client.right - client.left, client.bottom - client.top,
-                          SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE))
-        {
-            sap_benchmark::BootMarker("private_window_resize_failed");
-            return;
-        }
-        settings.Windowed = TRUE;
-        settings.FullScreen_RefreshRateInHz = 0;
-        benchmarkWindow = window;
-        if (settings.BackBufferFormat == D3DFMT_A2R10G10B10)
-        {
-            // The selected installation's actual 32-bit GTA mode uses
-            // A8R8G8B8. The fresh private Windows desktop may advertise a
-            // 10-bit display format when no saved video settings exist.
-            settings.BackBufferFormat = D3DFMT_A8R8G8B8;
-            sap_benchmark::BootMarker("fixture_32bit_backbuffer_requested");
-        }
-        sap_benchmark::BootMarker(hidden ? "hidden_windowed_device_requested" : "private_windowed_device_requested");
-    }
-}
-#endif
 
 void SetCreateFlags(const kthook::kthook_naked& hook)
 {
     auto& settings = Game<D3DPRESENT_PARAMETERS>(kParameters);
-#ifdef SAP_BENCHMARK
-    ConfigureBenchmarkWindow(settings);
-    if (sap_benchmark::instrumentationOnly)
-        return;
-#endif
     if (!settings.Windowed || settings.SwapEffect != D3DSWAPEFFECT_DISCARD)
         return;
     backendModule = SystemD3D9();
@@ -879,10 +553,6 @@ void Install() noexcept
         auto flags = std::make_unique<kthook::kthook_naked>(kCreateDeviceFlags, &SetCreateFlags, false);
         if (flags->install())
             flags.release();
-#ifdef SAP_BENCHMARK
-        InstallReplayMode();
-        InstallBenchmarkRasterDiagnostic();
-#endif
     }
     catch (...)
     {

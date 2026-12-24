@@ -2,10 +2,6 @@
 #include "features.h"
 #include "menu.h"
 #include "frame_tuning.h"
-#ifdef SAP_BENCHMARK
-#include "boot_marker.h"
-#include <cstdio>
-#endif
 #include "profile.h"
 #include "world_packets.h"
 #include "presentation.h"
@@ -34,11 +30,7 @@ namespace world_packets
 {
 namespace
 {
-#ifdef SAP_BENCHMARK
-#define SAP_PACKET_STAGE(stage) do { static const bool noted = [] { sap_benchmark::BootMarker(stage); return true; }(); (void)noted; } while (0)
-#else
 #define SAP_PACKET_STAGE(stage) ((void)0)
-#endif
 namespace assets = world_layer::assets;
 using assets::Pass;
 
@@ -429,21 +421,6 @@ class Cache
                 oldest = &entry;
             const bool sameRange = entry.pass == pass && SameEntities(entry.entities, entities, count);
             const bool hit = sameRange && entry.state == state;
-#ifdef SAP_BENCHMARK
-            if (sameRange && !hit)
-            {
-                if (std::memcmp(&entry.state.projection, &state.projection, sizeof(state.projection)))
-                    SAP_PACKET_STAGE("miss_projection");
-                if (!(entry.state.bindings == state.bindings))
-                    SAP_PACKET_STAGE("miss_bindings");
-                if (std::memcmp(&entry.state.world, &state.world, sizeof(state.world)))
-                    SAP_PACKET_STAGE("miss_world");
-                if (entry.state.render != state.render)
-                    SAP_PACKET_STAGE("miss_render");
-                if (entry.state.material.texture != state.material.texture)
-                    SAP_PACKET_STAGE("miss_texture");
-            }
-#endif
             if (hit)
             {
                 if (entry.job && (entry.job->status.load(std::memory_order_acquire) == Job::Status::Obsolete ||
@@ -753,9 +730,6 @@ class Recorder
     {
         StateKey state;
         SAP_PACKET_STAGE("packet_begin");
-#ifdef SAP_BENCHMARK
-        if (frame_tuning::probePackets == 3 && frame_tuning::probePhase == 1) return false;
-#endif
         SAP_EVENT(BeginJob);
         SAP_COUNT(Ranges);
         if (!cache_.WorthReading(entities, count, pass))
@@ -1201,11 +1175,6 @@ bool InstallDeviceCommands(IDirect3DDevice9* device, const void* codeOwner) noex
         if (device_route::Region(raw, 1, true) != codeOwner ||
             !VirtualProtect(table + hook.index, sizeof(void*), PAGE_READWRITE, &hook.protection))
         {
-#ifdef SAP_BENCHMARK
-            char reason[64]{};
-            std::snprintf(reason, sizeof(reason), "packet_command_rejected_%u", unsigned(hook.index));
-            sap_benchmark::BootMarker(reason);
-#endif
             break;
         }
         original[hook.index] = raw;
@@ -1363,11 +1332,6 @@ bool Retire(IDirect3DDevice9* device, bool shared) noexcept
     features::Set(features::Packets, features::Disabled);
     features::Set(features::Replay, features::Disabled);
     features::Set(features::Alpha, features::Disabled);
-#ifdef SAP_BENCHMARK
-    char line[80]{};
-    sprintf_s(line, "packet_recorder_retired_frame_%u", *reinterpret_cast<unsigned*>(0xB7CB4C));
-    sap_benchmark::BootMarker(line);
-#endif
     return true;
 }
 
@@ -1377,11 +1341,6 @@ bool Available(IDirect3DDevice9* device, device_route::Regions& memory) noexcept
     // render range actually needs observation, outside presentation.
     if (pendingDevice && device)
     {
-#ifdef SAP_BENCHMARK
-        char line[80]{};
-        sprintf_s(line, "packet_recorder_start_frame_%u", *reinterpret_cast<unsigned*>(0xB7CB4C));
-        sap_benchmark::BootMarker(line);
-#endif
         pendingDevice = false;
         SAP_PACKET_STAGE("packet_range_setup");
         PrepareDevice(device);
@@ -1428,36 +1387,6 @@ bool Available(IDirect3DDevice9* device, device_route::Regions& memory) noexcept
         SAP_EVENT(CallbacksBusy);
         return false;
     }
-#ifdef SAP_BENCHMARK
-    if (!runtime->Usable())
-        SAP_PACKET_STAGE("packet_runtime_failed");
-    else if (deviceRoute.Resolve(device) != backend)
-        SAP_PACKET_STAGE("packet_device_changed");
-    else if (!device_route::BackendTableIntact(backend, deviceTable, memory))
-        SAP_PACKET_STAGE("packet_table_changed");
-    else
-    {
-        if (!assets::DeviceHooksIntact(backend))
-            SAP_PACKET_STAGE("packet_resource_hook_changed");
-        if (!needsBinding)
-        {
-            MEMORY_BASIC_INFORMATION info{};
-            VirtualQuery(deviceTable, &info, sizeof(info));
-            char line[64]{};
-            sprintf_s(line, "packet_dispatch_rejected_protection_%lx", info.Protect);
-            sap_benchmark::BootMarker(line);
-        }
-        unsigned restored = 0, changed = 0;
-        for (const auto& hook : hooks)
-        {
-            restored += deviceTable[hook.index] == original[hook.index];
-            changed += deviceTable[hook.index] != hook.replacement;
-        }
-        char reason[96]{};
-        std::snprintf(reason, sizeof(reason), "packet_slots_changed_%u_restored_%u", changed, restored);
-        sap_benchmark::BootMarker(reason);
-    }
-#endif
     SAP_EVENT(RouteLost);
     for (auto id : {features::Packets, features::Replay, features::Early})
         features::Set(id, features::Unavailable);
@@ -1487,14 +1416,6 @@ bool BeginRange(const void* const* entities, unsigned count, Pass pass, ReadRepl
     // Loss of an observer never authorizes skipping the native render callback.
     // Recorder::CommandFor compares each payload and Finish rechecks the
     // mirrored buffer lifetimes and revisions immediately before submission.
-#ifdef SAP_BENCHMARK
-    if (readInputs)
-    {
-        SAP_PACKET_STAGE("early_requested");
-        if (mode == world_compat::Mode::Full)
-            SAP_PACKET_STAGE("early_observers_intact");
-    }
-#endif
     if (mode == world_compat::Mode::VerifiedCommands)
         readInputs = nullptr;
     return runtime->Begin(entities, count, pass, readInputs);

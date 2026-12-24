@@ -2,19 +2,6 @@
 #include "rw_cpu.h"
 #include "menu.h"
 #include "profile.h"
-#ifdef SAP_BENCHMARK
-#include "benchmark_runtime.h"
-#include "samp_inputs.h"
-#include "native_tape.h"
-#include "boot_marker.h"
-#include "frame_cost.h"
-#include "checkpoints.h"
-#include "offline_transport.h"
-#include "user_directory.h"
-#include "record_config.h"
-#include "game_window.h"
-#include "game_start.h"
-#endif
 #include <windows.h>
 #include <xmmintrin.h>
 #ifdef SAP_PROFILE
@@ -621,34 +608,10 @@ constexpr std::uintptr_t kSpriteInitCall = 0x13E96D;
 void InstallSampObjectOrder() noexcept;
 bool NativePlacementMatches() noexcept;
 
-#ifdef SAP_BENCHMARK
-void ObserveFrameCosts();
-#endif
 void __cdecl ServiceFrame() noexcept
 {
     static const bool menuReady = (sap_menu::Configure(pluginModule), presentation::InstallMenu());
     sap_menu::ready = menuReady;
-#ifdef SAP_BENCHMARK
-    static const bool bootFrame = [] { sap_benchmark::BootMarker("service_frame"); ObserveFrameCosts(); return true; }();
-    (void)bootFrame;
-    // Use the ordinary menu transition before measurement. Keep the same
-    // ASI and hook installation for both sides of a master-switch screen.
-    static const bool startDisabled = sap_benchmark::ReplayConfigured() &&
-        (sap_benchmark::instrumentationOnly || settings::Read(pluginModule, L"Benchmark", L"StartDisabled") == 1);
-    static bool requested = false;
-    if (startDisabled && !requested && performance::IsEnabled())
-    {
-        sap_menu::toggleRequested = true;
-        requested = true;
-        sap_benchmark::BootMarker("requested_master_off");
-    }
-    const auto* benchmarkParams = reinterpret_cast<const D3DPRESENT_PARAMETERS*>(0xC9C040);
-    sap_benchmark::UpdateGameWindow(benchmarkParams->hDeviceWindow, benchmarkParams->Windowed != FALSE);
-    if (sap_benchmark::CaptureNativeFrame())
-        sap_benchmark::CaptureCheckpoint();
-    sap_benchmark::CaptureGameInputs(*reinterpret_cast<const unsigned*>(0xB7CB4C),
-                                     *reinterpret_cast<const float*>(0xB7CB5C));
-#endif
     performance::BeginFrame();
 #ifdef SAP_PROFILE
     static HMODULE profileModule = audioModule;
@@ -657,10 +620,6 @@ void __cdecl ServiceFrame() noexcept
                        params->BackBufferWidth, params->BackBufferHeight, *reinterpret_cast<int*>(0xB76844),
                        *reinterpret_cast<int*>(0xB76840), 0);
     SAP_TIME(Service);
-#endif
-#ifdef SAP_BENCHMARK
-    if (sap_benchmark::instrumentationOnly)
-        return;
 #endif
     if (audioModule && performance::InForeground())
     {
@@ -1468,123 +1427,6 @@ void InstallMouse() noexcept
     }
 }
 
-#ifdef SAP_BENCHMARK
-// Only observe direct calls in the private 1.0 US detail run. Preserve
-// existing external destinations. Each marker transfers to its target with
-// the caller's stack, registers, flags and return address unchanged.
-#define SAP_STAGE(Name, Target) \
-    static unsigned destination##Name = Target; \
-    void __cdecl Mark##Name() noexcept { sap_cost::Mark(sap_cost::Name); } \
-    __declspec(naked) void Enter##Name() { \
-        __asm pushfd \
-        __asm pushad \
-        __asm call Mark##Name \
-        __asm popad \
-        __asm popfd \
-        __asm jmp dword ptr [destination##Name] \
-    }
-SAP_STAGE(Process, 0x53BEE0)
-SAP_STAGE(Audio, 0x507750)
-SAP_STAGE(List, 0x5556E0)
-SAP_STAGE(PreRender, 0x553910)
-SAP_STAGE(Setup, 0x563430)
-SAP_STAGE(Scene, 0x53DF40)
-SAP_STAGE(Roads, 0x553A10)
-SAP_STAGE(AfterRoads, 0x6FB630)
-SAP_STAGE(World, 0x553AA0)
-SAP_STAGE(AfterWorld, 0x59E6A0)
-SAP_STAGE(Water, 0x6EF650)
-SAP_STAGE(Shadows, 0x707F40)
-SAP_STAGE(AfterShadows, 0x5DBAE0)
-SAP_STAGE(Fading, 0x5531E0)
-SAP_STAGE(Effects, 0x53E170)
-SAP_STAGE(Hud, 0x53E230)
-#undef SAP_STAGE
-
-// These are cdecl call sites with 32-bit arguments in the US executable.
-// Keep child time out of the parent bucket. Timing overhead makes this a
-// diagnostic-only workload. Skip sites redirected away from the expected game address.
-template<unsigned Target, sap_cost::Phase Bucket, class... Args>
-void __cdecl TimeRender(Args... args)
-{
-    using namespace sap_cost;
-    const auto parent = sap_cost::clock.active;
-    auto phase = Bucket;
-    if (Bucket == Building || Bucket == BuildingDraw)
-    {
-        if (parent == AlphaOpaque || parent == AlphaAtomic || parent == AlphaClump ||
-            parent == Fading || parent == AlphaBuilding)
-            phase = Bucket == Building ? AlphaBuilding : AlphaDraw;
-        else if (parent != Near && parent != Distant && parent != Building && parent != World)
-        {
-            reinterpret_cast<void(__cdecl*)(Args...)>(Target)(args...);
-            return;
-        }
-    }
-    Mark(phase);
-    ++sap_cost::clock.calls[phase];
-    auto& sequence = sap_cost::clock.sequence;
-    if constexpr (Bucket == Building)
-        sequence.Material(args...);
-    else if constexpr (Bucket == BuildingDraw)
-        sequence.Draw(sap_cost::clock.draws, args...);
-    else
-        sequence = {};
-    reinterpret_cast<void(__cdecl*)(Args...)>(Target)(args...);
-    if constexpr (Bucket != Building && Bucket != BuildingDraw)
-        sequence = {};
-    Mark(parent);
-}
-
-void ObserveFrameCosts()
-{
-    if (!sap_benchmark::Detailed()) return;
-    const auto observe = [](unsigned site, unsigned& native, void (*entry)()) {
-        const auto rva = site - 0x400000;
-        const auto current = CallTarget(rva, imageBase);
-        if (!current || !ExecutableAllocation(current, 1) || current == reinterpret_cast<unsigned>(entry)) return;
-        if (current != native && ExecutableAllocation(current, 1) == imageBase) return;
-        native = current;
-        WritableCode code(rva, 5);
-        if (code && CallTarget(rva, imageBase) == native)
-            RedirectCall(rva, entry);
-    };
-    const auto detail = [](unsigned site, unsigned target, auto hook) {
-        const auto rva = site - 0x400000;
-        if (CallTarget(rva, imageBase) != target || ExecutableAllocation(target, 1) != imageBase) return;
-        WritableCode code(rva, 5);
-        if (code && CallTarget(rva, imageBase) == target)
-            RedirectCall(rva, reinterpret_cast<void(*)()>(hook));
-    };
-    if (settings::Read(pluginModule, L"Benchmark", L"RenderCalls") == 1)
-    {
-        using U = unsigned;
-        detail(0x553C52, 0x553260, &TimeRender<0x553260, sap_cost::Near, U>);
-        detail(0x553CB8, 0x553260, &TimeRender<0x553260, sap_cost::Distant, U>);
-        detail(0x732C48, 0x553260, &TimeRender<0x553260, sap_cost::AlphaOpaque, U>);
-        detail(0x732BD7, 0x732610, &TimeRender<0x732610, sap_cost::AlphaAtomic, U,U,U>);
-        detail(0x732BDE, 0x732680, &TimeRender<0x732680, sap_cost::AlphaClump, U,U,U>);
-        detail(0x5D66F1, 0x5DA6A0, &TimeRender<0x5DA6A0, sap_cost::Building, U,U,U,U>);
-        detail(0x5DA76C, 0x7FA320, &TimeRender<0x7FA320, sap_cost::BuildingDraw, U,U,U,U,U,U>);
-    }
-    observe(0x53E981, destinationProcess, &EnterProcess);
-    observe(0x53E98B, destinationAudio, &EnterAudio);
-    observe(0x53E9F9, destinationList, &EnterList);
-    observe(0x53E9FE, destinationPreRender, &EnterPreRender);
-    observe(0x53EA03, destinationSetup, &EnterSetup);
-    observe(0x53EABF, destinationScene, &EnterScene);
-    observe(0x53DFD3, destinationRoads, &EnterRoads);
-    observe(0x53DFD8, destinationAfterRoads, &EnterAfterRoads);
-    observe(0x53DFDD, destinationWorld, &EnterWorld);
-    observe(0x53DFE9, destinationAfterWorld, &EnterAfterWorld);
-    observe(0x53E004, destinationWater, &EnterWater);
-    observe(0x53E0BE, destinationShadows, &EnterShadows);
-    observe(0x53E103, destinationAfterShadows, &EnterAfterShadows);
-    observe(0x53E019, destinationFading, &EnterFading);
-    observe(0x53EAD3, destinationEffects, &EnterEffects);
-    observe(0x53EB12, destinationHud, &EnterHud);
-}
-#endif
 
 #ifdef SAP_PROFILE
 void* __fastcall UpdateBasis(const void* src, void*, void* dest) noexcept
@@ -1595,9 +1437,6 @@ void* __fastcall UpdateBasis(const void* src, void*, void* dest) noexcept
         if (!sap_menu::matrixUsed.load(std::memory_order_relaxed))
         {
             sap_menu::matrixUsed.store(true, std::memory_order_relaxed);
-#ifdef SAP_BENCHMARK
-            sap_benchmark::BootMarker("matrix_used");
-#endif
         }
     }
     else
@@ -1616,9 +1455,6 @@ int __cdecl FindBone(const std::byte* hierarchy, int id) noexcept
         if (!sap_menu::bonesUsed.load(std::memory_order_relaxed))
         {
             sap_menu::bonesUsed.store(true, std::memory_order_relaxed);
-#ifdef SAP_BENCHMARK
-            sap_benchmark::BootMarker("bones_used");
-#endif
         }
         return rw_cpu::FindNode(nodes, count, id);
     }
@@ -1632,21 +1468,11 @@ int __cdecl FindBone(const std::byte* hierarchy, int id) noexcept
 void Install(HMODULE module) noexcept
 {
     pluginModule = module;
-#ifdef SAP_BENCHMARK
-    sap_benchmark::instrumentationOnly = sap_benchmark::ReplayConfigured() &&
-        settings::Read(module, L"Benchmark", L"InstrumentationOnly") == 1;
-    const auto probeMode = settings::Read(module, L"Benchmark", L"ProbePackets");
-    frame_tuning::probePackets = probeMode <= 3 ? probeMode : 0;
-    if (frame_tuning::probePackets) sap_benchmark::BootMarker("packet_diagnostic");
-#endif
     imageBase = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
     if (!imageBase)
         return;
 #ifdef SAP_PROFILE
     if (imageBase == 0x400000 && IsProcessorFeaturePresent(PF_XMMI64_INSTRUCTIONS_AVAILABLE) &&
-#ifdef SAP_BENCHMARK
-        !sap_benchmark::instrumentationOnly &&
-#endif
         settings::Read(module, L"World", L"RenderWareCPU") == 1)
     {
         // Independent, whole-function contracts. Leave foreign jumps and
@@ -1715,15 +1541,6 @@ void Install(HMODULE module) noexcept
             spriteInitTarget = frameTarget;
             RedirectCall(kSpriteInitCall, &SpriteInitHook);
             audioModule = module;
-#ifdef SAP_BENCHMARK
-            sap_benchmark::InstallNativeCapture();
-            if (sap_benchmark::instrumentationOnly)
-            {
-                presentation::Install();
-                sap_benchmark::BootMarker("instrumentation_only");
-                return;
-            }
-#endif
             InstallMouse();
             InstallPrelight();
             InstallWorldScanReset();
@@ -1735,10 +1552,6 @@ void Install(HMODULE module) noexcept
         }
     }
 
-#ifdef SAP_BENCHMARK
-    if (sap_benchmark::instrumentationOnly)
-        return;
-#endif
     if (collisionMatches)
     {
         InstallCollision();
@@ -1834,42 +1647,7 @@ BOOL WINAPI DllMain(HMODULE module, DWORD reason, LPVOID)
 {
     if (reason == DLL_PROCESS_ATTACH)
     {
-#ifdef SAP_BENCHMARK
-        sap_benchmark::BootMarker("asi_loaded");
-        sap_benchmark::LoadLiveRecordConfig();
-        if (!sap_benchmark::PrepareUserDirectory())
-        {
-            sap_benchmark::BootMarker("user_directory_failed");
-            TerminateProcess(GetCurrentProcess(), 2);
-            return FALSE;
-        }
-        if (!sap_benchmark::PrepareHiddenGameWindow())
-        {
-            sap_benchmark::BootMarker("hidden_window_failed");
-            TerminateProcess(GetCurrentProcess(), 2);
-            return FALSE;
-        }
-        if (!sap_benchmark::PrepareOfflineTransport())
-        {
-            sap_benchmark::BootMarker("offline_transport_failed");
-            // The dev launcher explicitly requests this guard for a fresh
-            // replay fixture. Never continue a failed offline run.
-            TerminateProcess(GetCurrentProcess(), 2);
-            return FALSE;
-        }
-        if (sap_benchmark::OfflineTransportIntact())
-            sap_benchmark::BootMarker("offline_transport_ready");
-        if (!sap_benchmark::PrepareNativeAutoStart())
-        {
-            sap_benchmark::BootMarker("autostart_failed");
-            TerminateProcess(GetCurrentProcess(), 2);
-            return FALSE;
-        }
-#endif
         Install(module);
-#ifdef SAP_BENCHMARK
-        sap_benchmark::BootMarker("asi_install_returned");
-#endif
     }
     return TRUE;
 }

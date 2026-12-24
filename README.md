@@ -2,6 +2,8 @@
 
 An ASI plugin for **GTA San Andreas 1.0 US** in single-player and SA-MP. SAP reduces CPU work in collision checks, pedestrian searches, shadow rendering and text layout while keeping the game's original graphics settings.
 
+**Our goal is smoother play with the FPS counter hidden.** The most important test is moving through a crowded SA-MP market on a low-end PC.
+
 [Download the ASI](https://github.com/moreveal/san-andreas-performance/releases/latest/download/SanAndreasPerformance.asi) Â· [Releases](https://github.com/moreveal/san-andreas-performance/releases) Â· [Performance](#performance) Â· [Build from source](#build-from-source)
 
 ## Install
@@ -28,10 +30,13 @@ Drag the header to move the menu. SAP follows the Windows display language when 
 
 ## Design principles
 
-- **Preserve the scene.** Reduce repeated work while keeping draw distance, visual effects, simulation timing and input response intact. SAP counts successful game frame submissions and does not generate frames.
-- **Adapt to the workload.** For selected rendering paths, SAP compares frame times at different scene densities. If measurements disagree, it keeps the current choice and retries later.
-- **Keep mods in the loop.** SAP uses the existing D3D9 device and preserves the order of wrappers and callbacks. When a required code or resource check fails, the affected path falls back to the game.
-- **Keep the installation small.** The public ASI excludes the profiler, offline benchmark and experimental packet renderer. When the game continues running in the background, SAP limits it to about 60 FPS.
+1. **Keep frame times steady.** Prioritize fewer stalls and better 1% lows in crowds with vehicles, accessories, name tags and 3D text. A higher average FPS is worthwhile only if it preserves smoothness.
+2. **Preserve the game and its mods.** Keep native D3D9, draw distance, visual effects, physics and simulation timing intact. Respect existing graphics wrappers and callbacks. If a compatibility check fails, fall back to the game for the affected work.
+3. **Keep camera movement responsive.** SAP currently counts game frames only. Any future frame generation must be optional and improve motion without slowing down input, gameplay or browser-based interfaces such as CEF.
+4. **Make one ASI enough.** Keep the menu compact and let SAP choose rendering paths automatically. It compares frame times at different scene densities and retries inconclusive comparisons later.
+5. **Keep the code small.** Prefer the simplest change that delivers a repeatable improvement. Retire experiments that cost more than they save.
+
+The public ASI excludes the profiler, experimental packet renderer. When the game continues running in the background, SAP limits it to about 60 FPS.
 
 ## Performance
 
@@ -48,9 +53,9 @@ Dense multiplayer crowds, live CEF responsiveness, input latency and visual comp
 
 ### CPU microbenchmarks
 
-On an i7-14700KF (Win32 Release, seed 42), sorting 1,000 shuffled SA-MP object keys took 31.1–32.5 µs at p95 with comparison sort and 7.0 µs with stable radix sort (three alternating pairs of 2,048 samples). SAP keeps comparison sort for small or nearly ordered lists. This measures key sorting only. Live activation and frame-time impact remain unverified.
+On an i7-14700KF (Win32 Release, seed 42), sorting 1,000 shuffled SA-MP object keys took 31.1â€“32.5 Âµs at p95 with comparison sort and 7.0 Âµs with stable radix sort (three alternating pairs of 2,048 samples). SAP keeps comparison sort for small or nearly ordered lists. This measures key sorting only. Live activation and frame-time impact remain unverified.
 
-In a separate synthetic scan of 200 actor records with three accessories each, packing all ten slot flags together reduced p95 from 497–509 to 422–431 ns per lookup (three alternating pairs, 2,048 batches of 32 searches each). The scan excludes player-pool traversal and rendering.
+In a separate synthetic scan of 200 actor records with three accessories each, packing all ten slot flags together reduced p95 from 497â€“509 to 422â€“431 ns per lookup (three alternating pairs, 2,048 batches of 32 searches each). The scan excludes player-pool traversal and rendering.
 
 ### Earlier development measurements
 
@@ -83,6 +88,6 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-The public plugin is written to `build/Release/SanAndreasPerformance.asi`. Use a separate build directory for [profiling](dev/PROFILING.md) or [offline replay benchmarks](dev/benchmark/README.md).
+The public plugin is written to `build/Release/SanAndreasPerformance.asi`. Use a separate build directory for [profiling](dev/PROFILING.md).
 
 [MIT license](LICENSE) Â· [Third-party notices](THIRD_PARTY_NOTICES.txt)

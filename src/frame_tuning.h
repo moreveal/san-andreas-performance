@@ -289,10 +289,6 @@ class Selector
     bool reused_ = false, firstColdRetry_ = false;
 };
 
-#ifdef SAP_BENCHMARK
-inline unsigned probePackets = 0;
-inline unsigned probePhase = 0;
-#endif
 bool Use(Pass pass, Source source = Source::Immediate) noexcept;
 void Reused(Pass pass, Source source) noexcept;
 void AwaitPacketData() noexcept;

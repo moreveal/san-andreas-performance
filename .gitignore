@@ -11,3 +11,4 @@ SAP-*.csv
 *.sapctrl
 *.sapchkp
 SAPBenchRecord.ini
+/.local-sap/

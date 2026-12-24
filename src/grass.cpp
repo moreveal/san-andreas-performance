@@ -2,12 +2,7 @@
 #include "profile.h"
 
 #include "grass.h"
-#ifdef SAP_BENCHMARK
-#include "boot_marker.h"
-#define SAP_GRASS_STAGE(stage) do { static const bool noted = [] { sap_benchmark::BootMarker(stage); return true; }(); (void)noted; } while (0)
-#else
 #define SAP_GRASS_STAGE(stage) ((void)0)
-#endif
 
 #include "performance_mode.h"
 #include "frame_tuning.h"
@@ -652,11 +647,6 @@ void Render(ValidateRenderCode validate) noexcept
     plantCandidates = &candidates;
     auto* device = Game<IDirect3DDevice9*>(0xC97C28);
     IDirect3DVertexShader9* shader = nullptr;
-#ifdef SAP_BENCHMARK
-    SAP_GRASS_STAGE("grass_candidates_checked");
-    if (dense)
-        SAP_GRASS_STAGE("grass_density_reached");
-#endif
     if (dense && device && frame_tuning::Use(frame_tuning::Pass::Grass, frame_tuning::Source::Grass) &&
         !assets::beforeResourceWrite && validate() && NativeRenderState(*device) && KnownDevice(device))
     {
@@ -677,19 +667,11 @@ void Render(ValidateRenderCode validate) noexcept
     else
         Native<0x5DBAE0, void>();
     plantCandidates = nullptr;
-#ifdef SAP_BENCHMARK
-    if (candidates)
-        SAP_GRASS_STAGE("grass_plants_present");
-#endif
     dense = candidates >= (dense ? kKeepBatching : kStartBatching);
 }
 
 int __cdecl DrawTriangles(const void* plants, int count, void* models) noexcept
 {
-#ifdef SAP_BENCHMARK
-    if (plantCandidates && count > 0)
-        SAP_GRASS_STAGE("grass_triangles_present");
-#endif
     if (plantCandidates && *plantCandidates < kStartBatching && count > 0 && count <= 32)
         for (int i = 0; i < count; ++i)
             *plantCandidates += Read<unsigned short>(plants, i * 0x5C + 0x32);
