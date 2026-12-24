@@ -176,7 +176,16 @@ class Selector
         // A-B-B-A pairs each candidate block with a neighboring stock block.
         // A steady change in scene cost favors opposite members of the two pairs.
         if (++phase_ == 4)
-            Decide(Wins(blocks_[1], blocks_[0]) && Wins(blocks_[2], blocks_[3]));
+        {
+            // Keep the incumbent on ambiguous or opposing measurements. In
+            // particular, a noisy startup must not disable single-pass shadows.
+            const bool won = Wins(blocks_[1], blocks_[0]) && Wins(blocks_[2], blocks_[3]);
+            const bool lost = Wins(blocks_[0], blocks_[1]) && Wins(blocks_[3], blocks_[2]);
+            const bool incumbent = choices_[tier_][active_].enabled;
+            Decide(won || (incumbent && !lost));
+            if (!won && !lost)
+                choices_[tier_][active_].retryAt = clock_ + (std::max)(5000.0, (clock_ - startedAt_) * 20);
+        }
     }
 
     std::array<std::array<Choice, passes>, 3> choices_{};

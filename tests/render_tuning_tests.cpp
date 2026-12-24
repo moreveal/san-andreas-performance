@@ -289,6 +289,17 @@ void TestNoisyFrames()
         Check(!choice.Use(Pass::Alpha), "Reject a tail regression, scene drift or a marginal difference");
     }
 
+    for (double delta : {0.0, 0.1, 2.0})
+    {
+        Selector shadows;
+        for (unsigned i=0; i<200; ++i)
+        {
+            const bool use = shadows.Use(Pass::Stencil);
+            shadows.FinishFrame(use ? 10 + delta : 10, 100);
+        }
+        Check(shadows.Stable(Pass::Stencil) == (delta < 1), "Keep incumbent unless both comparisons lose");
+    }
+
     Selector interrupted;
     for (unsigned i = 0; i < 230; ++i)
     {
