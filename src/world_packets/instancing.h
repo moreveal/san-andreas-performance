@@ -6,7 +6,7 @@
 
 namespace retained
 {
-// The existing verified DXVK path consumes the same fixed-function
+// The instanced draw consumes the same fixed-function
 // blend indices as the palette. Move only that attribute to stream 1.
 // No custom vertex shader, copied lighting or baked view/projection.
 class Instances

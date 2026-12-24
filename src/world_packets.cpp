@@ -1237,7 +1237,6 @@ using Com = std::unique_ptr<T, ReleaseCom<T>>;
 
 void PrepareDevice(IDirect3DDevice9* gameDevice) noexcept
 {
-    // Packet replay and fixed-function emulation were checked on DXVK.
     if (runtime)
         return;
     features::Set(features::Packets, features::Unavailable);
@@ -1245,19 +1244,11 @@ void PrepareDevice(IDirect3DDevice9* gameDevice) noexcept
     auto** table = device_route::Methods(device);
     if (!table)
         return;
-    const auto* backend = device_route::Region(table, sizeof(void*));
-    const auto* query = device_route::Region(table[0], 1, true);
-    if (!backend || !query || (query != backend && query != GetModuleHandleW(L"apphelp.dll")))
-        return;
-    constexpr GUID interop{0x2eaa4b89, 0x0107, 0x4bdb, {0x87, 0xf7, 0x0f, 0x54, 0x1c, 0x49, 0x3c, 0xe0}};
-    IUnknown* identity = nullptr;
-    const auto result = device->QueryInterface(interop, reinterpret_cast<void**>(&identity));
-    const Com<IUnknown> supported(identity);
-    if (FAILED(result) || !supported)
-        return;
-    // A proxy can forward QueryInterface even when its other methods have side effects.
-    // The verified backend owns both interfaces.
-    if (device_route::Region(*reinterpret_cast<void***>(identity), sizeof(void*)) != backend)
+    const auto* backend = device_route::Region(table[6], 1, true);
+    device_route::Regions regions;
+    D3DCAPS9 caps{};
+    if (!backend || !device_route::SupportsReplayDevice(device, regions, caps) ||
+        !MatrixPalette::Supported(caps) || caps.MaxTextureBlendStages < 2 || caps.MaxSimultaneousTextures < 2)
         return;
     IDirect3DTexture9* texture = nullptr;
     if (FAILED(device->CreateTexture(1, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &texture, nullptr)))

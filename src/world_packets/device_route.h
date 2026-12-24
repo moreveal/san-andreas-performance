@@ -79,6 +79,33 @@ inline void** Methods(IDirect3DDevice9* device, Regions* regions = nullptr) noex
     return read(table, kDeviceMethods * sizeof(void*)) ? table : nullptr;
 }
 
+// Require a coherent D3D9 device and parent, including through forwarding wrappers.
+// Command and resource hook ownership is checked separately at installation.
+inline bool SupportsReplayDevice(IDirect3DDevice9* device, Regions& regions, D3DCAPS9& caps) noexcept
+{
+    auto** table = Methods(device, &regions);
+    if (!table)
+        return false;
+    // D3D9 may allocate a per-device table on the heap. Check the code owner.
+    const auto* owner = regions.Find(table[6], 1, true);
+    if (!owner)
+        return false;
+    for (unsigned slot : {7u, 9u})
+        if (regions.Find(table[slot], 1, true) != owner)
+            return false;
+    D3DDEVICE_CREATION_PARAMETERS creation{};
+    if (FAILED(device->GetCreationParameters(&creation)) || (creation.BehaviorFlags & D3DCREATE_PUREDEVICE) ||
+        FAILED(device->GetDeviceCaps(&caps)) || !caps.MaxStreams || !caps.MaxPrimitiveCount ||
+        !(caps.DevCaps & D3DDEVCAPS_HWTRANSFORMANDLIGHT))
+        return false;
+    IDirect3D9* parent = nullptr;
+    if (FAILED(device->GetDirect3D(&parent)) || !parent)
+        return false;
+    const bool coherent = regions.Find(*reinterpret_cast<void***>(parent), sizeof(void*)) == owner;
+    parent->Release();
+    return coherent;
+}
+
 bool KnownObjectRenderReplacement(std::uintptr_t address, Regions& regions) noexcept;
 
 bool KnownDetachedPartRender(std::uintptr_t address, Regions& regions) noexcept;

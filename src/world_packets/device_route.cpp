@@ -28,7 +28,7 @@ struct ProxyContract
 namespace
 {
 // These wrappers have state bookkeeping outside the native device. The game
-// still calls those methods. We intercept commands only after they reach DXVK.
+// still calls those methods. We intercept commands only after they reach the verified device.
 constexpr ProxyContract contracts[]{
     // SAMPGraphicRestore, outer device and the device it exposes to SA-MP.
     {0x15000, 0xebcc, 0x11b2c, 0, 0x76c9ccef0bd83de7ull, {{{0x1d70, 0xd30}}}, {0x1d70, 0x1e80}},

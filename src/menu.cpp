@@ -183,7 +183,7 @@ void Panel()
         "Ускоряет вставку в очередь прозрачных объектов.",
         "Ускоряет обработку ссылок при поиске пешеходов.",
         "Встроенный аудиомодуль уступает место внешнему AudioRuntime.",
-        "Фоновый вывод кадров для совместимого оконного D3D9. DXVK не требует его.",
+        "Фоновый вывод кадров для совместимых оконных устройств D3D9.",
         "Меню читает мышь через Windows. Игровая чувствительность не применяется."
     };
     static_assert(IM_ARRAYSIZE(tipsRu)==Count);
@@ -454,8 +454,8 @@ void Panel()
     }
     if (hovered>=Alpha && hovered<=Early && Get(Packets)==Disabled)
     {
-        text(22,456,tr("Эксперимент DXVK: [World] PacketRenderer=1. Нужен перезапуск.",
-                       "DXVK experiment: set [World] PacketRenderer=1 and restart."),regular,muted);
+        text(22,456,tr("Эксперимент D3D9: [World] PacketRenderer=1. Нужен перезапуск.",
+                       "D3D9 experiment: set [World] PacketRenderer=1 and restart."),regular,muted);
         return;
     }
     if (hovered!=Count || hit(18,318,220,113))

@@ -97,6 +97,11 @@ class MatrixPalette
     unsigned matrixSlots_ = 1;
 
   public:
+    static bool Supported(const D3DCAPS9& caps) noexcept
+    {
+        return caps.MaxVertexBlendMatrixIndex >= Slots - 1 && caps.MaxStreamStride >= sizeof(SlotVertex);
+    }
+
     bool Ready() const noexcept
     {
         return uploadComplete_;
@@ -340,7 +345,7 @@ class MatrixPalette
         if (!vertices_)
         {
             D3DCAPS9 caps{};
-            if (FAILED(device->GetDeviceCaps(&caps)) || caps.MaxVertexBlendMatrixIndex < Slots - 1 ||
+            if (FAILED(device->GetDeviceCaps(&caps)) || !Supported(caps) ||
                 stagingVertices_.size() > caps.MaxVertexIndex ||
                 FAILED(device->CreateVertexBuffer(vertexBytes, D3DUSAGE_WRITEONLY, FvfCode, D3DPOOL_MANAGED, &vertices_,
                                                   nullptr)))

@@ -322,21 +322,6 @@ ResourceCache* resources = nullptr;
 route::Route deviceRoute;
 IDirect3DDevice9* backendDevice = nullptr;
 
-bool IsDxvk(IDirect3DDevice9* device, route::Regions& memory) noexcept
-{
-    auto** table = route::Methods(device, &memory);
-    if (!table)
-        return false;
-    const auto* image = memory.Find(table, route::kDeviceMethods * sizeof(void*));
-    if (!image || memory.Find(table[0], 1, true) != image)
-        return false;
-    constexpr GUID interop{0x2eaa4b89, 0x0107, 0x4bdb, {0x87, 0xf7, 0x0f, 0x54, 0x1c, 0x49, 0x3c, 0xe0}};
-    IUnknown* identity = nullptr;
-    const auto result = device->QueryInterface(interop, reinterpret_cast<void**>(&identity));
-    const Com<IUnknown> keep(identity);
-    return SUCCEEDED(result) && identity && memory.Find(Read<void**>(identity), sizeof(void*)) == image;
-}
-
 bool KnownDevice(IDirect3DDevice9* device) noexcept
 {
     static IDirect3DDevice9* checkedDevice = nullptr;
@@ -354,7 +339,7 @@ bool KnownDevice(IDirect3DDevice9* device) noexcept
     {
         backendDevice = deviceRoute.Resolve(device);
         D3DCAPS9 caps{};
-        if (!backendDevice || !IsDxvk(backendDevice, memory) || FAILED(backendDevice->GetDeviceCaps(&caps)) ||
+        if (!backendDevice || !route::SupportsReplayDevice(backendDevice, memory, caps) ||
             caps.VertexShaderVersion < D3DVS_VERSION(3, 0) || caps.MaxVertexShaderConst < kShaderRegisters)
         {
             backendDevice = nullptr;
@@ -537,7 +522,9 @@ class RenderPass
 
         const assets::CacheLease lease(kGrass, resources->Revision());
         const bool rendered = count_ > 1 && lease && Replay(geometry);
-        if (!rendered)
+        if (rendered)
+            features::UsedOnce(features::Grass);
+        else
         {
             const auto& draw = geometry.draw;
             for (unsigned i = 0; i < count_; ++i)
@@ -667,7 +654,6 @@ void Render(ValidateRenderCode validate) noexcept
     else
         Native<0x5DBAE0, void>();
     plantCandidates = nullptr;
-    if (shader) features::UsedOnce(features::Grass);
     dense = candidates >= (dense ? kKeepBatching : kStartBatching);
 }
 

@@ -1,4 +1,5 @@
 #include "world_packets/instancing.h"
+#include "world_packets/device_route.h"
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -122,16 +123,9 @@ int main()
         api->Release();
         return 77;
     }
-    constexpr GUID interop{0x2eaa4b89, 0x0107, 0x4bdb, {0x87, 0xf7, 0x0f, 0x54, 0x1c, 0x49, 0x3c, 0xe0}};
-    IUnknown* route{};
-    if(FAILED(device->QueryInterface(interop,reinterpret_cast<void**>(&route))))
-    {
-        device->Release();
-        DestroyWindow(window);
-        api->Release();
-        return 77;
-    }
-    route->Release();
+    world_packets::device_route::Regions regions;
+    D3DCAPS9 caps{};
+    REQUIRE(world_packets::device_route::SupportsReplayDevice(device, regions, caps));
     for (bool lit : {false,true})
     {
         const auto control=Render(*device,Route::Native,lit);
@@ -145,5 +139,5 @@ int main()
     device->Release();
     api->Release();
     DestroyWindow(window);
-    std::puts("DXVK two instances: identical pixels, restored streams, two resets");
+    std::puts("D3D9 two instances: identical pixels, restored streams, two resets");
 }
