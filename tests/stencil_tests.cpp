@@ -5,7 +5,6 @@
 #include "rw_cpu.h"
 #include "samp_order.h"
 #include "attachment_mask.h"
-#include "reference_scan.h"
 #include "weather_emission.h"
 #include "world_packets/device_route.h"
 
@@ -241,28 +240,6 @@ int main()
         for (unsigned i = 0; i < 10; ++i)
             flags[i + 1] = (mask & (1u << i)) ? (i % 2 ? 0x80000000u : 0x10000u) : 0;
         Require(samp_objects::AttachmentMask(flags.data() + 1) == mask, "Attachment slot mask");
-    }
-    std::array<unsigned char, 130> occupancy{};
-    for (unsigned count = 0; count < occupancy.size(); ++count)
-    {
-        for (auto& flag : occupancy)
-            flag = static_cast<unsigned char>(generator());
-        for (unsigned stop : {0u, count / 2, count})
-        {
-            std::vector<unsigned> expected, actual;
-            for (unsigned i = count; i > 0; --i)
-                if (occupancy[i] < 128)
-                {
-                    expected.push_back(i - 1);
-                    if (i - 1 == stop) break;
-                }
-            const bool hit = crowd::VisitOccupiedReverse(occupancy.data() + 1, count, [&](unsigned i) {
-                actual.push_back(i);
-                return i == stop;
-            });
-            Require(actual == expected && hit == (!expected.empty() && expected.back() == stop),
-                    "Reference prune order and first released slot");
-        }
     }
     TestOrder();
     TestSaturation();

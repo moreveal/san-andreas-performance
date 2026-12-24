@@ -2,11 +2,6 @@
 #include "ped_scan.h"
 #include "performance_mode.h"
 
-#ifdef SAP_BENCHMARK
-#include "boot_marker.h"
-#include "reference_scan.h"
-#endif
-
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -92,33 +87,6 @@ Reference*& FreeReferences() noexcept
 {
     return *reinterpret_cast<Reference**>(0xBA1768);
 }
-
-#ifdef SAP_BENCHMARK
-struct EntityPool
-{
-    std::byte* base;
-    const unsigned char* flags;
-    unsigned count;
-};
-
-bool PruneFirstStale(std::uintptr_t address, unsigned stride) noexcept
-{
-    const auto& pool = **reinterpret_cast<const EntityPool* const*>(address);
-    return crowd::VisitOccupiedReverse(pool.flags, pool.count, [&](unsigned i) {
-        auto* entity = reinterpret_cast<Entity*>(pool.base + i * stride);
-        for (auto* ref = entity->references; ref; ref = ref->next)
-        {
-            if (*ref->slot == entity)
-                continue;
-            // Keep the native unlink and free-list order, including multiple
-            // stale references on the first entity that can supply a slot.
-            reinterpret_cast<void(__thiscall*)(Entity*)>(0x571A90)(entity);
-            return FreeReferences() != nullptr;
-        }
-        return false;
-    });
-}
-#endif
 
 void RemoveKnownReference(Entity** slot, Reference* known) noexcept
 {
@@ -452,24 +420,6 @@ void* __fastcall RegisterWithScanner(Entity* ped, const Scanner* scanner, Entity
                     return entry;
             return nullptr;
         }
-#ifdef SAP_BENCHMARK
-        if (sparsePrune && NativePruneStillMatches())
-        {
-            for (auto* entry = ped->references; entry; entry = entry->next)
-                if (entry->slot == destination)
-                    return entry;
-            static const bool reported = [] {
-                sap_benchmark::BootMarker("sparse_prune_used");
-                return true;
-            }();
-            (void)reported;
-            if (PruneFirstStale(0xB74490, 0x7C4) || PruneFirstStale(0xB74494, 0xA18) ||
-                PruneFirstStale(0xB7449C, 0x19C))
-                return original(ped, destination);
-            scan->exhaustedThrough = !finalSlot && !scanner->slots.back() ? destination : nullptr;
-            return nullptr;
-        }
-#endif
         auto* result = original(ped, destination);
         scan->exhaustedThrough =
             !result && !finalSlot && !scanner->slots.back() && NativePruneStillMatches() ? destination : nullptr;
