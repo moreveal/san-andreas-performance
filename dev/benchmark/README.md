@@ -364,6 +364,7 @@ The comparator checks resolution and RGB differences, ignores the unused
 backbuffer alpha channel, and reports changed pixels and channel errors.
 The tolerances must eventually be calibrated using repeatable A/A replay
 runs. A matching image alone does not qualify a replay.
+
 ## Exclusive frame timing
 
 For a private diagnostic run set `SAP_BENCH_DETAIL=1` during preparation.
