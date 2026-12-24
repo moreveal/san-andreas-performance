@@ -55,6 +55,7 @@ __forceinline const void* FindOnActor(const void* actor, const void* entity) noe
 
 const void* FindAttachment(const LookupHook& hook, const void* pool, const void* entity) noexcept
 {
+    SAP_TIME(Attachment);
     SAP_TRACE_ADD(attachmentQueries, 1);
     if (!performance::IsEnabled() || !features::Allowed(features::Attach))
         return hook.get_trampoline()(pool, entity);

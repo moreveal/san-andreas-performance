@@ -8,7 +8,7 @@ namespace sap_profile
 {
 enum Metric { Service, Visible, Lod, Alpha, Grass, Stencil, Text, Show, Wait, Prepare, Validate, State, Select,
               Ranges, Capture, Replay, Early, Played, TextCalls, TextHits, ShowCalls, WaitCalls,
-              SummaryCount, ShadowProcess = SummaryCount, WorkerWait, NativeText, NativeShow, Count };
+              SummaryCount, ShadowProcess = SummaryCount, WorkerWait, NativeText, NativeShow, Attachment, Count };
 enum Event { Trial, SizeSkip, DeviceSkip, LoopSkip, ContractSkip, PipelineSkip, SceneSkip, ObjectSkip,
              MaterialSkip, Eligible, ShortRun, Accepted, BeginJob, StateSkip, Stock, CaptureJob, Matched, Normal, Fast, NoRecorder, ResetPending, CallbacksBusy, RouteLost, Events };
 // Absolute QPC marks on the frame owner. A missing hook leaves its mark unset.
@@ -27,7 +27,9 @@ struct Frame
     unsigned disabled{}, gameFrame{}, sortObjects{}, attachmentQueries{}, textDraws{}, textReuses{};
     unsigned resourceRefs{}, uniqueResources{}, textureRefs{}, textureQueries{};
     float camera[3]{}, heading{};
-    bool on{}, detailed{}, recording{};
+    bool on{}, detailed{}, recording{}, menu{}, nativeProbe{}, gainValid{};
+    unsigned probeStep{};
+    double gainPercent{};
 };
 inline Frame current;
 // Monotonic startup landmarks only. Do not initialize file I/O in DllMain.
@@ -51,7 +53,7 @@ struct Timer
     {
         if (owner.load(std::memory_order_relaxed) != GetCurrentThreadId()) return;
         const bool continuous = m == Service || m == Show || m == Wait || m == Stencil ||
-                                m == ShadowProcess || m == WorkerWait || m == Text || m == NativeText || m == NativeShow;
+                                m == ShadowProcess || m == WorkerWait || m == Text || m == NativeText || m == NativeShow || m == Attachment;
         if (current.detailed || (continuous && current.recording)) start = Now();
         if (!start) return;
         auto& marks = current.marks;

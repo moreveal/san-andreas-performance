@@ -623,7 +623,7 @@ void __cdecl ServiceFrame() noexcept
 #ifdef SAP_PROFILE
     static HMODULE profileModule = audioModule;
     const auto* params = reinterpret_cast<const D3DPRESENT_PARAMETERS*>(0xC9C040);
-    sap_profile::Begin(profileModule, performance::InForeground() && !sap_menu::open, performance::IsEnabled(),
+    sap_profile::Begin(profileModule, performance::InForeground(), performance::IsEnabled(),
                        params->BackBufferWidth, params->BackBufferHeight, *reinterpret_cast<int*>(0xB76844),
                        *reinterpret_cast<int*>(0xB76840), 0);
     auto& frameStats = sap_profile::current;
@@ -661,6 +661,16 @@ void __cdecl ServiceFrame() noexcept
     // Only switch hot paths after cache maintenance. Restore before the next
     // service boundary. Audio, input, presentation and user mode stay unchanged.
     if (sap_menu::open && sap_menu::probe.Native()) InterlockedExchange(&enabled, 0);
+#ifdef SAP_PROFILE
+    if (frameStats.recording && frameStats.menu)
+    {
+        const auto& probe = sap_menu::probe;
+        frameStats.nativeProbe = probe.Native();
+        frameStats.probeStep = probe.step;
+        frameStats.gainValid = probe.result.valid;
+        frameStats.gainPercent = probe.result.percent;
+    }
+#endif
 }
 
 __declspec(naked) void SpriteInitHook()

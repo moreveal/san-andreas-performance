@@ -6,9 +6,9 @@ Install only one copy. Keep the existing INI and D3D9 backend.
 
 ## Recording in game
 
-Open **Ctrl+F12**, click **Start recording**, close the menu and play. Click a row with a switch to change just that optimization for the current process. The master switch remains independent. Menu time and time outside the game are excluded. Resume play after each change. Click **Stop recording** and allow two seconds for the background writer before quitting.
+Open **Ctrl+F12**, click **Start recording**, close the menu and play. Click a row with a switch to change just that optimization for the current process. The master switch remains independent. Menu intervals are recorded separately. Exclude rows with menu=1 from gameplay statistics. Unfocused intervals are excluded. Resume play after each change. Click **Stop recording** and allow two seconds for the background writer before quitting.
 
-For startup stalls, expand **Diagnostics** and enable **Record next launch** before exiting. DEV clears the one-shot INI setting before starting capture at the next service boundary. A read-only configuration prevents arming. Menu and background intervals remain excluded. The summary records SAP installation duration, the gap to the first service boundary and the time from that boundary to recorder initialization. It cannot observe work before the ASI loads.
+For startup stalls, expand **Diagnostics** and enable **Record next launch** before exiting. DEV clears the one-shot INI setting before starting capture at the next service boundary. A read-only configuration prevents arming. Menu comparisons are labelled as in manual capture. The summary records SAP installation duration, the gap to the first service boundary and the time from that boundary to recorder initialization. It cannot observe work before the ASI loads.
 
 The DEV build saves two CSV files per process under **Documents / GTA San Andreas User Files / SAP**. If the directory is unavailable it uses the Windows temporary directory. Capture starts off. There is no network upload, video, audio, screen capture, chat, player name or server address in these files.
 
@@ -95,8 +95,8 @@ status_replay to see whether the fallback actually ran in this session.
   Bit 10 is the raster entry check. asset_page is the original page protection
   at the first failing resource hook, in hex.
 
-Expand Diagnostics to switch individual features. Menu frames pause tuning and CSV capture. A separate menu-only A/B temporarily selects the original hot paths for seven frames per comparison. They display the last selected
-renderer for the current density tier. The counters from trials through
+Expand Diagnostics to switch individual features. Menu frames pause tuning. With recording enabled, menu=1 marks a separate segment. The master on column stays unchanged during the automatic comparison. ab_step counts from zero through 20, with ab_native=1 for steps 7 through 13. Step 21 holds the result. ab_percent describes the latest accepted menu comparison. attachment_us includes native fallback calls. used_mask identifies fast paths that called UsedOnce on the game thread during that frame, with bit order matching disabled_mask. A zero does not rule out uninstrumented work or work on another thread.
+ The counters from trials through
 early_total are totals across all recorded frames, independent of timer
 sampling. Trials and skip_* through accepted_runs refer to visible and LOD
 range preparation. begin_total and later stages also include alpha. A run

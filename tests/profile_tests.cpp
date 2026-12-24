@@ -14,6 +14,7 @@ int main()
     installBegin = installEnd = firstService = Now();
     sap_menu::recording = true;
     features::Set(features::Assets,features::Used);
+    sap_menu::open = true;
     // A real worker writes two disjoint windows. The transition interval
     // and the background interval must not contribute to either row.
     for (int i = 0; i <= 256; ++i)
@@ -42,6 +43,11 @@ int main()
             current.marks.show < current.marks.stencil || current.marks.shown <= current.marks.show ||
             !current.value[NativeShow] || !current.value[NativeText]) return 9;
         current.gameFrame = i;
+        if (i == 0) features::UsedOnce(features::Attach);
+        current.probeStep = 12;
+        current.nativeProbe = true;
+        current.gainValid = true;
+        current.gainPercent = -4.25;
         current.resourceRefs = 10;
         current.uniqueResources = 3;
         current.textureRefs = 8;
@@ -55,6 +61,7 @@ int main()
     }
     Begin(nullptr, false, true, 1920, 1080, 32, 4, 0);
     Sleep(200);
+    sap_menu::open = false;
     features::Toggle(features::Text);
     for (int i = 0; i <= 256; ++i)
     {
@@ -103,7 +110,11 @@ int main()
         {
             unsigned columns = 1;
             for (const char* c = first; *c; ++c) columns += *c == ',';
-            if (columns != 44) return 7;
+            if (columns != 50) return 7;
+            if (lines == 1 && !strstr(first, ",0x02000000")) return 14;
+            if (lines == 2 && strstr(first, ",0x02000000")) return 15;
+            if (lines == 1 && !strstr(first, ",1,12,1,-4.250,")) return 12;
+            if (lines == 257 && !strstr(first, ",0,0,0,,")) return 13;
             if (!lines && !strstr(first, "after_show_us,native_text_us,native_show_us,thread_cpu_ms,process_read_ops,process_read_bytes")) return 10;
             if (lines == 513)
             {

@@ -53,7 +53,10 @@ struct Sample
     unsigned frame, nearby, lods, paths, objects, attachments, text, hits;
     unsigned resourceRefs, uniqueResources, textureRefs, textureQueries;
     float x, y, z, heading;
-    bool detailed;
+    bool detailed, nativeProbe, gainValid;
+    unsigned probeStep, usedMask;
+    double gainPercent;
+    long long attachmentTime;
     long long service, visible, lod, alpha, grass, stencil, textTime, show, wait, process, workerWait;
 };
 std::atomic<bool> busy{};
@@ -72,7 +75,8 @@ struct Window
             f.gameFrame, f.nearby, f.distant, f.paths, f.sortObjects,
             f.attachmentQueries, f.textDraws, f.textReuses,
             f.resourceRefs, f.uniqueResources, f.textureRefs, f.textureQueries, f.camera[0], f.camera[1], f.camera[2], f.heading,
-            f.detailed, f.value[Service], f.value[Visible], f.value[Lod], f.value[Alpha], f.value[Grass],
+            f.detailed, f.nativeProbe, f.gainValid, f.probeStep, features::frameUses, f.gainPercent, f.value[Attachment],
+            f.value[Service], f.value[Visible], f.value[Lod], f.value[Alpha], f.value[Grass],
             f.value[Stencil], f.value[Text], f.value[Show], f.value[Wait], f.value[ShadowProcess], f.value[WorkerWait]};
         times[frames++] = f.ticks;
         totals.disabled = f.disabled;
@@ -90,6 +94,7 @@ struct Window
         totals.width = f.width;
         totals.height = f.height;
         totals.on = f.on;
+        totals.menu = f.menu;
         if (f.detailed)
         {
             ++samples;
@@ -126,7 +131,8 @@ bool SaveFrames(const wchar_t* summary, const Window& w)
                    "camera_x,camera_y,camera_z,heading,paths,sort_items,attachment_queries,text_calls,text_hits,"
                    "sampled,service_us,visible_us,lod_us,alpha_us,grass_us,stencil_us,text_us,show_us,drain_us,"
                    "resource_refs,unique_resources,texture_refs,texture_queries,shadow_process_us,worker_wait_us,"
-                   "process_at_us,stencil_at_us,show_at_us,after_show_us,native_text_us,native_show_us,thread_cpu_ms,process_read_ops,process_read_bytes\n", out);
+                   "process_at_us,stencil_at_us,show_at_us,after_show_us,native_text_us,native_show_us,thread_cpu_ms,process_read_ops,process_read_bytes,"
+                   "menu,ab_step,ab_native,ab_percent,attachment_us,used_mask\n", out);
     const auto& t = w.totals;
     for (unsigned i = 0; i < w.frames; ++i)
     {
@@ -157,7 +163,9 @@ bool SaveFrames(const wchar_t* summary, const Window& w)
         if (r.cpu100ns >= 0) std::fprintf(out, "%.4f", r.cpu100ns / 10000.0);
         if (r.reads.valid) std::fprintf(out, ",%llu,%llu", r.reads.operations, r.reads.bytes);
         else std::fputs(",,", out);
-        std::fputc('\n', out);
+        std::fprintf(out, ",%d,%u,%d,", int(t.menu), r.probeStep, int(r.nativeProbe));
+        if (r.gainValid) std::fprintf(out, "%.3f", r.gainPercent);
+        std::fprintf(out, ",%.3f,0x%08X\n", us(r.attachmentTime), r.usedMask);
     }
     const bool ok = !std::ferror(out);
     return std::fclose(out) == 0 && ok;
@@ -185,7 +193,7 @@ DWORD WINAPI Save(void* arg)
             std::fputs(",asset_reason,asset_destination,asset_mask,asset_page,"
                        "trials,skip_size,skip_device,skip_loop,skip_contract,skip_pipeline,skip_scene,"
                        "skip_object,skip_material,eligible_objects,short_runs,accepted_runs,begin_total,"
-                       "skip_state,stock_total,capture_total,matched_total,normal_total,early_total,no_recorder,reset_pending,callbacks_busy,route_lost,segment,disabled_mask,low_1_fps,over16_67,over33_33,over50,sap_install_ms,install_to_service_ms,service_to_capture_ms,disabled_features\n", out);
+                       "skip_state,stock_total,capture_total,matched_total,normal_total,early_total,no_recorder,reset_pending,callbacks_busy,route_lost,segment,disabled_mask,low_1_fps,over16_67,over33_33,over50,sap_install_ms,install_to_service_ms,service_to_capture_ms,menu,disabled_features\n", out);
         }
         std::fprintf(out, "%.3f,%d,%u,%u,%u,%.6f,%.2f,%.4f,%.4f,%.4f,%.4f,%u,%u,%.2f,%.2f,%u,%u",
                      w.end, int(t.on), t.width, t.height, w.frames, seconds, w.frames/seconds,
@@ -219,6 +227,7 @@ DWORD WINAPI Save(void* arg)
         duration(installBegin, installEnd);
         duration(installEnd, firstService);
         duration(firstService, origin);
+        std::fprintf(out, "%d,", int(t.menu));
         for (unsigned i = 0; i < features::Count; ++i)
             if (t.disabled & (1u << i))
                 std::fprintf(out, "%s ", features::keys[i]);
@@ -314,7 +323,7 @@ void Begin(HMODULE, bool focused, bool on, unsigned width, unsigned height, int 
     const auto cpu = running ? ThreadTime() : -1;
     const auto reads = running ? ReadCounters() : Reads{};
     const auto disabled = features::disabledMask.load(std::memory_order_relaxed);
-    const bool changed = !running || current.disabled != disabled || current.on != on || width != current.width || height != current.height;
+    const bool changed = !running || current.menu != sap_menu::open || current.disabled != disabled || current.on != on || width != current.width || height != current.height;
     auto& w = windows[slot];
     if (previous && !changed && now > previous)
     {
@@ -338,11 +347,13 @@ void Begin(HMODULE, bool focused, bool on, unsigned width, unsigned height, int 
     }
     if (running && (!previous || changed))
         ++segment;
+    features::frameUses = 0;
     previousReads = reads;
     previous = running ? now : 0;
     current = {};
     current.cpu100ns = cpu;
     current.on = on;
+    current.menu = sap_menu::open;
     current.disabled = disabled;
     current.recording = running;
     current.width = width;

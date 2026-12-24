@@ -23,8 +23,15 @@ inline State Get(Id id) noexcept
 {
     return static_cast<State>(states[id].load(std::memory_order_relaxed));
 }
+#ifdef SAP_PROFILE
+// Keep frame activity separate from the session-wide installed/used states.
+inline thread_local unsigned frameUses{};
+#endif
 inline void UsedOnce(Id id) noexcept
 {
+#ifdef SAP_PROFILE
+    frameUses |= 1u << static_cast<unsigned>(id);
+#endif
     if (Get(id) != Used)
         Set(id, Used);
 }
