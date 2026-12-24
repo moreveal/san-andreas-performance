@@ -30,6 +30,8 @@ struct Frame
     bool on{}, detailed{}, recording{};
 };
 inline Frame current;
+// Monotonic startup landmarks only. Do not initialize file I/O in DllMain.
+inline long long installBegin{}, installEnd{}, firstService{};
 inline std::atomic<DWORD> owner{};
 inline long long Now() noexcept
 {

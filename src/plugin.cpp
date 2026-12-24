@@ -614,6 +614,9 @@ bool NativePlacementMatches() noexcept;
 
 void __cdecl ServiceFrame() noexcept
 {
+#ifdef SAP_PROFILE
+    if (!sap_profile::firstService) sap_profile::firstService = sap_profile::Now();
+#endif
     static const bool menuReady = (sap_menu::Configure(pluginModule), presentation::InstallMenu());
     sap_menu::ready = menuReady;
     performance::BeginFrame();
@@ -1659,7 +1662,13 @@ BOOL WINAPI DllMain(HMODULE module, DWORD reason, LPVOID)
 {
     if (reason == DLL_PROCESS_ATTACH)
     {
+#ifdef SAP_PROFILE
+        sap_profile::installBegin = sap_profile::Now();
+#endif
         Install(module);
+#ifdef SAP_PROFILE
+        sap_profile::installEnd = sap_profile::Now();
+#endif
     }
     return TRUE;
 }

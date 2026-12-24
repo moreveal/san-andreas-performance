@@ -11,6 +11,7 @@ int main()
     using namespace sap_profile;
     Begin(nullptr, true, true, 1920, 1080, 32, 4, 1);
     if (owner.load() || current.recording) return 3;
+    installBegin = installEnd = firstService = Now();
     sap_menu::recording = true;
     features::Set(features::Assets,features::Used);
     // A real worker writes two disjoint windows. The transition interval
@@ -61,6 +62,9 @@ int main()
         const auto start = Now();
         while (Now() == start) YieldProcessor();
     }
+    // A long foreground stall must not vanish at the old five-second cutoff.
+    Sleep(5050);
+    Begin(nullptr, true, false, 1280, 720, 16, 5, 0);
     sap_menu::recording = false;
     Begin(nullptr, true, false, 1280, 720, 16, 5, 0);
     if (current.recording) return 4;
@@ -86,7 +90,7 @@ int main()
         bool ok = fgets(header, sizeof header, file) && fgets(first, sizeof first, file) &&
                   fgets(second, sizeof second, file) && strstr(first, ",1,1920,1080,256,") &&
                   strstr(header, ",trials,skip_size,") && strstr(first, ",256,0,0,0,0,0,0,0,0,") && strstr(header, ",status_assets,status_visible,") && strstr(first,",used,missing,") &&
-                  strstr(second, ",0,1280,720,256,") && strstr(first, ",32.00,4.00,") &&
+                  strstr(second, ",0,1280,720,257,") && strstr(first, ",32.00,4.00,") &&
                   strstr(second, ",16.00,5.00,") && strstr(first, ",100.00,") &&
                   strstr(first, ",1.0000,0.0000,0.0000,1.0000,");
         fclose(file);
@@ -99,14 +103,19 @@ int main()
         {
             unsigned columns = 1;
             for (const char* c = first; *c; ++c) columns += *c == ',';
-            if (columns != 42) return 7;
-            if (!lines && !strstr(first, "after_show_us,native_text_us,native_show_us,thread_cpu_ms")) return 10;
+            if (columns != 44) return 7;
+            if (!lines && !strstr(first, "after_show_us,native_text_us,native_show_us,thread_cpu_ms,process_read_ops,process_read_bytes")) return 10;
+            if (lines == 513)
+            {
+                double ms{};
+                if (sscanf_s(first, "%*u,%*f,%*u,%lf", &ms) != 1 || ms < 5000) return 11;
+            }
             if (lines == 1 && (!strstr(first, ",123.500,") || !strstr(first, ",10,3,8,2"))) return 5;
             if (lines == 257 && !strstr(first, ",0x01000000,")) return 6;
             ++lines;
         }
         fclose(file);
-        if (lines == 513)
+        if (lines == 514)
         {
             DeleteFileW(csv);
             DeleteFileW(frames);

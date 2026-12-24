@@ -13,6 +13,24 @@ namespace sap_profile
 namespace
 {
 long long frequency, previous, origin;
+struct Reads
+{
+    unsigned long long operations{}, bytes{};
+    bool valid{};
+};
+Reads previousReads;
+Reads ReadCounters() noexcept
+{
+    IO_COUNTERS io{};
+    if (!GetProcessIoCounters(GetCurrentProcess(), &io)) return {};
+    return {io.ReadOperationCount, io.ReadTransferCount, true};
+}
+Reads Delta(Reads before, Reads after) noexcept
+{
+    if (!before.valid || !after.valid || after.operations < before.operations || after.bytes < before.bytes)
+        return {};
+    return {after.operations-before.operations, after.bytes-before.bytes, true};
+}
 // Windows CPU accounting is coarse. Use only to classify long stalls.
 long long ThreadTime() noexcept
 {
@@ -31,6 +49,7 @@ struct Sample
 {
     long long ticks, begin, cpu100ns, nativeText, nativeShow;
     Marks marks;
+    Reads reads;
     unsigned frame, nearby, lods, paths, objects, attachments, text, hits;
     unsigned resourceRefs, uniqueResources, textureRefs, textureQueries;
     float x, y, z, heading;
@@ -47,9 +66,9 @@ struct Window
     unsigned run{}, over16{}, over33{}, over50{};
     unsigned frames{}, samples{}, slow{}, stalls{}, dropped{};
     double end{};
-    void Add(const Frame& f)
+    void Add(const Frame& f, Reads reads)
     {
-        rows[frames] = {f.ticks, previous, f.cpu100ns, f.value[NativeText], f.value[NativeShow], f.marks,
+        rows[frames] = {f.ticks, previous, f.cpu100ns, f.value[NativeText], f.value[NativeShow], f.marks, reads,
             f.gameFrame, f.nearby, f.distant, f.paths, f.sortObjects,
             f.attachmentQueries, f.textDraws, f.textReuses,
             f.resourceRefs, f.uniqueResources, f.textureRefs, f.textureQueries, f.camera[0], f.camera[1], f.camera[2], f.heading,
@@ -107,7 +126,7 @@ bool SaveFrames(const wchar_t* summary, const Window& w)
                    "camera_x,camera_y,camera_z,heading,paths,sort_items,attachment_queries,text_calls,text_hits,"
                    "sampled,service_us,visible_us,lod_us,alpha_us,grass_us,stencil_us,text_us,show_us,drain_us,"
                    "resource_refs,unique_resources,texture_refs,texture_queries,shadow_process_us,worker_wait_us,"
-                   "process_at_us,stencil_at_us,show_at_us,after_show_us,native_text_us,native_show_us,thread_cpu_ms\n", out);
+                   "process_at_us,stencil_at_us,show_at_us,after_show_us,native_text_us,native_show_us,thread_cpu_ms,process_read_ops,process_read_bytes\n", out);
     const auto& t = w.totals;
     for (unsigned i = 0; i < w.frames; ++i)
     {
@@ -136,6 +155,8 @@ bool SaveFrames(const wchar_t* summary, const Window& w)
         writeMark(r.marks.shown, true);
         std::fprintf(out, ",%.3f,%.3f,", us(r.nativeText), us(r.nativeShow));
         if (r.cpu100ns >= 0) std::fprintf(out, "%.4f", r.cpu100ns / 10000.0);
+        if (r.reads.valid) std::fprintf(out, ",%llu,%llu", r.reads.operations, r.reads.bytes);
+        else std::fputs(",,", out);
         std::fputc('\n', out);
     }
     const bool ok = !std::ferror(out);
@@ -164,7 +185,7 @@ DWORD WINAPI Save(void* arg)
             std::fputs(",asset_reason,asset_destination,asset_mask,asset_page,"
                        "trials,skip_size,skip_device,skip_loop,skip_contract,skip_pipeline,skip_scene,"
                        "skip_object,skip_material,eligible_objects,short_runs,accepted_runs,begin_total,"
-                       "skip_state,stock_total,capture_total,matched_total,normal_total,early_total,no_recorder,reset_pending,callbacks_busy,route_lost,segment,disabled_mask,low_1_fps,over16_67,over33_33,over50,disabled_features\n", out);
+                       "skip_state,stock_total,capture_total,matched_total,normal_total,early_total,no_recorder,reset_pending,callbacks_busy,route_lost,segment,disabled_mask,low_1_fps,over16_67,over33_33,over50,sap_install_ms,install_to_service_ms,service_to_capture_ms,disabled_features\n", out);
         }
         std::fprintf(out, "%.3f,%d,%u,%u,%u,%.6f,%.2f,%.4f,%.4f,%.4f,%.4f,%u,%u,%.2f,%.2f,%u,%u",
                      w.end, int(t.on), t.width, t.height, w.frames, seconds, w.frames/seconds,
@@ -191,6 +212,13 @@ DWORD WINAPI Save(void* arg)
         if (w.frames >= 100)
             std::fprintf(out, "%.2f", double(frequency) * slowest / tail);
         std::fprintf(out, ",%u,%u,%u,", w.over16, w.over33, w.over50);
+        const auto duration = [&](long long from, long long to) {
+            if (from && to >= from) std::fprintf(out, "%.3f", (to-from)*1000.0/frequency);
+            std::fputc(',', out);
+        };
+        duration(installBegin, installEnd);
+        duration(installEnd, firstService);
+        duration(firstService, origin);
         for (unsigned i = 0; i < features::Count; ++i)
             if (t.disabled & (1u << i))
                 std::fprintf(out, "%s ", features::keys[i]);
@@ -284,18 +312,19 @@ void Begin(HMODULE, bool focused, bool on, unsigned width, unsigned height, int 
         origin = now;
     const bool running = requested && focused;
     const auto cpu = running ? ThreadTime() : -1;
+    const auto reads = running ? ReadCounters() : Reads{};
     const auto disabled = features::disabledMask.load(std::memory_order_relaxed);
     const bool changed = !running || current.disabled != disabled || current.on != on || width != current.width || height != current.height;
     auto& w = windows[slot];
-    if (previous && !changed && now > previous && now - previous < frequency * 5)
+    if (previous && !changed && now > previous)
     {
         current.ticks = now - previous;
         current.cpu100ns = current.cpu100ns >= 0 && cpu >= current.cpu100ns ? cpu - current.cpu100ns : -1;
-        w.Add(current);
+        w.Add(current, Delta(previousReads, reads));
         for (unsigned i = 0; i < 9; ++i)
             passFrames[slot][i] += (current.paths >> i) & 1;
     }
-    if (w.frames && (changed || w.totals.ticks >= frequency || w.frames == 8192 || now - previous >= frequency * 5))
+    if (w.frames && (changed || w.totals.ticks >= frequency || w.frames == 8192))
     {
         Publish(now);
         auto& next = windows[slot];
@@ -309,6 +338,7 @@ void Begin(HMODULE, bool focused, bool on, unsigned width, unsigned height, int 
     }
     if (running && (!previous || changed))
         ++segment;
+    previousReads = reads;
     previous = running ? now : 0;
     current = {};
     current.cpu100ns = cpu;
