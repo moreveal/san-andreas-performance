@@ -1,3 +1,5 @@
+#include "world_packets/instancing.h"
+#include "world_packets/static_runs.h"
 #include "gain_meter.h"
 #include "rw_cpu.h"
 #include "frame_tuning.h"
@@ -19,6 +21,46 @@ void Check(bool value, const char* message)
     {
         std::cerr << message << '\n';
         std::exit(1);
+    }
+}
+
+void TestRetained()
+{
+    std::vector<std::uint16_t> compact;
+    Check(retained::Pack16({65535,0,9}, compact) &&
+          compact == std::vector<std::uint16_t>{65535,0,9}, "Exact narrow indices");
+    Check(!retained::Pack16({65536,0,9}, compact) && compact.front()==65535, "No narrowing overflow");
+    struct Mesh { std::vector<unsigned> vertices, indices; };
+    Mesh a{{0,1,2},{0,1,2}}, b=a;
+    Check(retained::SameMesh(a,b), "Equal data at different addresses");
+    b.vertices[1] ^= 0x80000000u;
+    Check(!retained::SameMesh(a,b), "Different vertex bits");
+    b=a;
+    std::swap(b.indices[0], b.indices[1]);
+    Check(!retained::SameMesh(a,b), "Different winding");
+
+    // Exhaustive patterns include gaps, split boundaries and short tails.
+    for (unsigned mask=0; mask<65536; ++mask)
+    {
+        using Range = std::array<unsigned,3>;
+        std::vector<Range> expected, found;
+        const auto inspect = [&](unsigned i) { return mask & (1u<<i) ? 1+i%3 : 0u; };
+        const auto split = [](unsigned i,unsigned length) { return length==7 || (length>=5 && i%4==0); };
+        unsigned begin=0, draws=0;
+        for (unsigned i=0; i<16; ++i)
+        {
+            const auto n=inspect(i);
+            draws+=n;
+            if (n && !split(i,i+1-begin) && i!=15) continue;
+            const auto end=i+unsigned(n!=0);
+            if (end-begin>=4) expected.push_back({begin,end,draws});
+            begin=i+1;
+            draws=0;
+        }
+        retained::FindRuns<4>(16,inspect,split,[&](unsigned first,unsigned last,unsigned count) {
+            found.push_back({first,last,count});
+        });
+        Check(found==expected,"Reverse eligibility scan changed run boundaries");
     }
 }
 
@@ -388,6 +430,7 @@ void TestDecode(D3DFORMAT format)
 
 int main()
 {
+    TestRetained();
     TestGainMeter();
     TestWorldBasis();
     TestSplitDecisions();
