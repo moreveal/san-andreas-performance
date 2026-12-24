@@ -28,11 +28,17 @@ The ASI keeps the existing D3D9 device and RenderWare callbacks. It accelerates 
 | `[World] RenderWareCPU=1` | Copies four matrix rows with SSE2 and searches four bone IDs per iteration | Independent code checks for each function. Preserves destination flags, calls the game matrix update and returns the first matching node. |
 | `[World] StaticPreRender=1` | Skips a repeated visit whose native path has no remaining work | First visits, active effects, changed getters and unknown code stay native. |
 | `[Shadows] IndexedVolumes=1` | Reuses triangle indices when repeated shadow vertices still match bit for bit | Fixed-function position-only batches. Current positions, winding and draw order are preserved. |
-| `[World] PacketRenderer=1` | Reuses decoded static meshes across groups and can batch matching GPU commands on DXVK | Experimental. Buffer lifetimes, revisions, coverage, sRGB, draw state and the device route must match. Early replay requires full observation. |
+| `[World] PacketRenderer=1` | Reuses decoded meshes and groups adjacent same-material draws on DXVK | Experimental. Buffer lifetimes, revisions, coverage, sRGB, draw state and the device route must match. Early replay requires full observation. |
 
 To try the fastest configuration in the table, copy [the preview INI](dev/presets/SanAndreasPerformance.ini) beside the ASI. If you have a custom configuration, merge the four settings above with values 1, 1, 1 and 0 respectively. The preview uses the same public binary and needs no profiler.
 
 Restart after changing these options. They default to zero while testing continues. Packet capture can cost more than it saves. It does not replace the independently selected world layers. Where a stock geometry lock already has a supported direct detour, SAP preserves the previous handler in the call chain. Unknown changes disable dependent reuse. No renderer substitution, frame generation or additional presentation is included.
+
+### Packet compatibility
+
+Normal replay keeps game and plugin callbacks live. It compares commands, rechecks resource revisions and submits eligible adjacent draws in order using the native texture stage. Projection and fog stay under the current device state. Early replay requires unchanged callbacks. If a runtime patch changes one of them, hover over Early replay to see the first changed address. Normal replay remains independently eligible.
+
+The packet renderer remains experimental and off by default. A 6,000-frame DXVK comparison measured **254.35 FPS** with recording off and **236.27 FPS** with forced packet processing. All 8,353 matches played, but the forced workload lost 7.11% FPS. A forced stress run encountered a read fault during offline event delivery. See the [packet investigation](dev/benchmark/renderer-rc.md#packet-timeouts-and-coverage) for reproduction limits, measured replay counts and timing. Keep the default for normal play.
 
 ## Short replay results
 

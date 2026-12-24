@@ -254,9 +254,18 @@ With a private benchmark build, `[Benchmark] ProbePackets=1` and
 bypassing the timing selector. Resource, shader and device checks still
 apply. Inspect the event counters and first occurrence markers in the
 local boot log. Use ProbePackets=2 for regular replay only, suppressing
-the three Early passes. Both diagnostic modes also allow mirroring dynamic
-declaration-based vertex streams. This experiment has timed out under load.
-Leave ProbePackets at zero for timing. Never mix this diagnostic run with normal FPS results.
+the three Early passes. ProbePackets=3 cycles through 40-frame blocks of
+native callbacks, range preparation without recording, normal replay and
+Early eligibility. It logs inclusive means in milliseconds and successful
+play counts to the private boot log. All four blocks retain the installed
+observers. Use a separate PacketRenderer=0 control to measure their cost.
+
+The frame boundary and packet hooks emit diagnostic markers even before
+measurement. Use the observation events for measured totals. Check
+`asset_observers`, `early_changed_code`, `early_inputs_valid` and
+`early_state_saved` before interpreting a zero Early count. A changed
+callback must stay live. Leave ProbePackets at zero for representative
+timings. Diagnostic results belong in a separate table.
 
 ## Frame diagnostics
 
