@@ -119,3 +119,38 @@ site. Only 12 complete groups (960 frames) entered the comparison.
 
 The saving was too small to justify an additional patch to a shared
 material routine. Removed the experiment. No new public render hooks.
+
+## Retained D3D9 checkpoint
+
+Diagnostic builds only. Set `Retained=1` under `[World]` to select the
+rigid renderer instead of the legacy packet experiment. The public ASI
+does not include it. Visible and LOD ranges retain native callbacks.
+Transparency and early replay are excluded. The existing verified DXVK
+route is required. Compatible consecutive meshes share one vertex and
+index range. Stream 1 supplies fixed-function matrix indices. Unsupported
+instance setup falls back to individual transforms. Buffer identity,
+revision and command checks still apply. The master switch remains live.
+
+Screening used a 1,200-frame hidden DXVK clip at 2560x1440 with 180 warmup
+frames. SAP was enabled throughout. The experimental runs forced the
+visible and LOD trials with `ProbePackets=2` under `[Benchmark]`.
+
+| Order | FPS | p95 ms | p99 ms | Hardware groups |
+| --- | ---: | ---: | ---: | ---: |
+| Standard 1 | 236.92 | 5.28 | 6.41 | 0 |
+| Retained 1 | 215.83 | 5.88 | 7.37 | 14,084 |
+| Retained 2 | 197.25 | 6.58 | 10.29 | 11,900 |
+| Standard 2 | 232.26 | 5.23 | 6.10 | 0 |
+
+Mean run FPS fell from 234.59 to 206.54 (about 12%). Narrow indices were
+used in all 3,446 and 2,293 measured plays respectively. The total cost
+of this route exceeded the benefit on this clip. The comparison includes
+recording, validation and upload costs. It cannot isolate instancing alone.
+A third pair was excluded because the benchmark binary changed and the
+experimental route was unavailable. No default change.
+
+The DXVK device test compared two native draws, palette rendering and
+hardware instancing with lighting and fog off and on. Both images matched
+exactly. Stream frequencies, layout, stream 1 and two resets were checked.
+This synthetic test does not establish full gameplay visual equivalence,
+live mod compatibility or native Windows D3D9 support.
