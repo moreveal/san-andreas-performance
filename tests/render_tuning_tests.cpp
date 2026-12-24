@@ -1,3 +1,4 @@
+#include "gain_meter.h"
 #include "rw_cpu.h"
 #include "frame_tuning.h"
 #include "world_packets/geometry_decode.h"
@@ -19,6 +20,30 @@ void Check(bool value, const char* message)
         std::cerr << message << '\n';
         std::exit(1);
     }
+}
+
+void TestGainMeter()
+{
+    sap_menu::GainMeter meter;
+    unsigned now = 1;
+    const auto sample = [&](bool enabled, float fps) {
+        now += 125;
+        meter.Sample(enabled, fps, now, true);
+    };
+    for (unsigned i=0; i<10; ++i) sample(true, 90);
+    Check(meter.modes[1].Rate()==90 && !meter.modes[0].Rate(), "No comparison until both modes run");
+    sample(false, 200);
+    sample(false, 300);
+    for (unsigned i=0; i<8; ++i) sample(false, 100);
+    Check(meter.modes[1].Rate()==90 && meter.modes[0].Rate()==100, "Discard switch and show losses");
+    sample(false, 180);
+    sample(false, 180);
+    Check(!meter.modes[0].Rate(), "Suppress unstable comparisons");
+    meter.Sample(true, 90, now+125, false);
+    Check(!meter.modes[1].Rate(), "Invalidate after camera motion");
+    for (unsigned i=0; i<10; ++i) sample(true, 90);
+    meter.Sample(false, 110, now+16000, true);
+    Check(!meter.modes[1].Rate(), "Discard stale reference");
 }
 
 void TestWorldBasis()
@@ -363,6 +388,7 @@ void TestDecode(D3DFORMAT format)
 
 int main()
 {
+    TestGainMeter();
     TestWorldBasis();
     TestSplitDecisions();
     TestDependentTuning();

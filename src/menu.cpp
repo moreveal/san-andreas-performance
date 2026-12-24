@@ -1,3 +1,4 @@
+#include "gain_meter.h"
 #include "menu_mouse.h"
 #include "features.h"
 #include "menu.h"
@@ -21,12 +22,55 @@ bool dragging{}, wasOpen{}, pressed{}, ignoreHeld{};
 ImVec2 position{-1, -1}, offset{};
 float graph[64]{};
 unsigned head{}, points{}, page{};
+#ifndef SAP_PROFILE
+GainMeter gain;
+unsigned sampledHead = 64;
+struct Scene
+{
+    D3DMATRIX view{}, projection{};
+    DWORD width{}, height{};
+    int nearby{}, distant{};
+} anchor;
+
+void SampleGain(IDirect3DDevice9& device, const D3DVIEWPORT9& vp)
+{
+    if (!points || sampledHead == head) return;
+    sampledHead = head;
+    Scene scene{};
+    scene.width = vp.Width;
+    scene.height = vp.Height;
+#ifndef SAP_MENU_TEST
+    scene.nearby = *reinterpret_cast<const int*>(0xB76844);
+    scene.distant = *reinterpret_cast<const int*>(0xB76840);
+#endif
+    if (FAILED(device.GetTransform(D3DTS_VIEW, &scene.view)) ||
+        FAILED(device.GetTransform(D3DTS_PROJECTION, &scene.projection)) ||
+        scene.nearby < 0 || scene.nearby > 65535 || scene.distant < 0 || scene.distant > 65535)
+    {
+        gain = {};
+        return;
+    }
+    const bool same = scene.width == anchor.width && scene.height == anchor.height &&
+        std::abs(scene.nearby - anchor.nearby) <= 3 && std::abs(scene.distant - anchor.distant) <= 3 &&
+        !std::memcmp(&scene.view, &anchor.view, sizeof(scene.view)) &&
+        !std::memcmp(&scene.projection, &anchor.projection, sizeof(scene.projection));
+    const auto now = GetTickCount64();
+    const bool reset = !same || !gain.started || now - gain.started > 15000;
+    gain.Sample(performance::IsEnabled(), fps, now, same);
+    if (reset) anchor = scene;
+}
+#endif
+
 void SyncCursor()
 {
     if (open == wasOpen) return;
     dragging = pressed = false;
     ignoreHeld = open && GetAsyncKeyState(VK_LBUTTON) < 0;
     wasOpen = open;
+#ifndef SAP_PROFILE
+    gain = {};
+    sampledHead = head;
+#endif
 #ifndef SAP_MENU_TEST
     if (open)
         menu_mouse::Start();
@@ -95,6 +139,7 @@ void SelectLanguage(bool ru)
 
 void Panel()
 {
+#ifdef SAP_PROFILE
     using namespace features;
     constexpr const char* namesRu[] = {
         "Ресурсы RenderWare", "Ближняя геометрия", "Дальние объекты (LOD)", "Прозрачные объекты",
@@ -198,10 +243,15 @@ void Panel()
     const auto* tips = russian ? tipsRu : tipsEn;
     const auto* tabs = russian ? tabsRu : tabsEn;
     const auto* stateLabels = russian ? statesRu : statesEn;
+#endif
     const auto tr = [](const char* ru, const char* en) { return russian ? ru : en; };
     const auto& io=ImGui::GetIO();
     const float s=scale;
-    constexpr float w=692, h=492;
+#ifdef SAP_PROFILE
+    constexpr float w=692, h=492, languages=426;
+#else
+    constexpr float w=520, h=346, languages=362;
+#endif
     const auto mouse=io.MousePos;
     const bool down=io.MouseDown[0], click=down && !pressed;
     pressed=down;
@@ -210,7 +260,7 @@ void Panel()
         const float u=(mouse.x-position.x)/s, v=(mouse.y-position.y)/s;
         return u>=x && u<x+width && v>=y && v<y+height;
     };
-    if (click && hit(0,0,420,58))
+    if (click && hit(0,0,languages-6,58))
     {
         dragging=true;
         offset={mouse.x-position.x,mouse.y-position.y};
@@ -238,12 +288,64 @@ void Panel()
 #endif
     for (int i=0; i<2; ++i)
     {
-        const float x=426.f+48.f*i;
+        const float x=languages+48.f*i;
         const bool over=hit(x,12,46,34), selected=russian==(i==0);
         if(selected || over) box(x,12,x+46,46,selected?IM_COL32(32,71,69,255):card,8);
         text(x+11,19,i==0?"RU":"EN",regular,selected?mint:fg);
         if(over && click) SelectLanguage(i==0);
     }
+#ifndef SAP_PROFILE
+#ifdef SAP_MENU_TEST
+    testRussian = russian;
+#endif
+    const bool close=hit(468,8,42,42);
+    if(close) box(471,11,507,47,card,9);
+    d->AddLine(pt(483,23),pt(495,35),close?fg:muted,1.6f*s);
+    d->AddLine(pt(483,35),pt(495,23),close?fg:muted,1.6f*s);
+    if(close && click) { open=false; SyncCursor(); }
+    const bool active=performance::IsEnabled();
+    box(18,60,502,259,card,12);
+    char str[96]{};
+    if(fps>0) sprintf_s(str,"%.0f",fps); else sprintf_s(str,"--");
+    text(34,70,str,large,fg);
+    text(41+width(str,large),87,"FPS",bold,mint);
+    if(fps>0)
+    {
+        sprintf_s(str,tr("%.2f мс / кадр","%.2f ms / frame"),1000.f/fps);
+        text(36,114,str,regular,muted);
+    }
+    const auto on=gain.modes[1].Rate(), off=gain.modes[0].Rate();
+    right(484,76,tr("Изменение FPS","FPS change"),muted);
+    if(on && off)
+    {
+        sprintf_s(str,"%+.1f%%",(on/off-1)*100);
+        text(484-width(str,bold),107,str,bold,on>=off?mint:amber);
+    }
+    else if(gain.modes[active].Rate())
+        right(484,108,tr("Переключите для сравнения","Switch to compare"),blue);
+    else right(484,108,tr("Замер...","Measuring..."),blue);
+    float peak=1;
+    for(unsigned i=0;i<points;++i) peak=std::max(peak,graph[(head+63-i)%64]);
+    for(int y : {152,184,216}) box(36,float(y),484,float(y+1),edge);
+    const auto plot=[&](unsigned j){
+        return pt(484-448.f*(points-1-j)/63,216-60*graph[(head+64-points+j)%64]/peak);
+    };
+    for(unsigned i=1;i<points;++i)
+    {
+        auto a=plot(i-1), b=plot(i);
+        d->AddQuadFilled(a,b,{b.x,pt(0,216).y},{a.x,pt(0,216).y},IM_COL32(89,233,189,25));
+        d->AddLine(a,b,mint,1.8f*s);
+    }
+    if(points) d->AddCircleFilled(plot(points-1),3*s,mint);
+    text(36,224,tr("История FPS","FPS history"),regular,muted);
+    right(484,224,tr("Сейчас","Now"),muted);
+    const bool hover=hit(18,272,484,56);
+    box(18,272,502,328,hover?edge:card,12);
+    text(34,288,tr("Оптимизации","Optimizations"),bold,fg);
+    box(435,287,485,313,active?mint:muted,13);
+    d->AddCircleFilled(pt(active?472.f:448.f,300),10*s,IM_COL32(13,19,30,255));
+    if(click && hover) toggleRequested=true;
+#else
     right(624,19,"Ctrl+F12",muted);
     const bool close=hit(641,8,42,42);
     if(close) box(644,11,680,47,card,9);
@@ -403,6 +505,7 @@ void Panel()
     right(668,456,status<0?tr("Ошибка CSV","CSV error"):status==2?tr("CSV в %TEMP%  /  Пауза","CSV in %TEMP%  /  Paused"):
           status==1?tr("CSV рядом с ASI  /  Пауза","CSV by ASI  /  Paused"):tr("CSV  /  Пауза","CSV  /  Paused"),status<0?amber:muted);
 #endif
+#endif
 }
 
 } // namespace
@@ -440,6 +543,9 @@ void PollInput() noexcept
     {
         start = frames = head = points = 0;
         fps = 0;
+#ifndef SAP_PROFILE
+        gain = {};
+#endif
     }
 }
 
@@ -471,6 +577,9 @@ void Draw(IDirect3DDevice9* device) noexcept
     D3DVIEWPORT9 vp{};
     if (!open || !device || FAILED(device->GetViewport(&vp)) || !vp.Width || !vp.Height)
         return;
+#ifndef SAP_PROFILE
+    SampleGain(*device, vp);
+#endif
     auto* previous = ImGui::GetCurrentContext();
     if (!context)
     {

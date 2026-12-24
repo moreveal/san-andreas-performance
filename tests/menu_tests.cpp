@@ -106,6 +106,14 @@ int main()
         sap_menu::testDown = down;
         sap_menu::Draw(device);
     };
+#ifndef SAP_PROFILE
+    mouse(506,178,true);
+    mouse(506,178,false);
+    if (!sap_menu::testRussian) return 26;
+    mouse(547,178,true);
+    mouse(547,178,false);
+    if (sap_menu::testRussian) return 27;
+#else
     // Header language controls must not initiate dragging.
     mouse(487,116,true);
     mouse(487,116,false);
@@ -113,6 +121,7 @@ int main()
     mouse(528,116,true);
     mouse(528,116,false);
     if (sap_menu::testRussian) return 27;
+#endif
     sap_menu::testClock = 1;
     sap_menu::GameFrameShown();
     for (int i=0; i<64; ++i)
@@ -126,6 +135,23 @@ int main()
         }
         if (sap_menu::testRate != 8.f*n) return 14;
     }
+#ifndef SAP_PROFILE
+    if (GetEnvironmentVariableW(L"SAP_TEST_RU", nullptr, 0))
+    {
+        mouse(506,178,true);
+        mouse(506,178,false);
+    }
+    mouse(300,178,true);
+    mouse(250,128,true);
+    mouse(250,128,false);
+    mouse(200,362,true);
+    if (!sap_menu::toggleRequested) return 7;
+    sap_menu::toggleRequested = false;
+    mouse(200,362,true);
+    if (sap_menu::toggleRequested) return 8;
+    mouse(200,362,false);
+    mouse(545,128,true);
+#else
     for (bool ru : {true,false})
     {
         const float button = ru ? 487.f : 528.f;
@@ -157,6 +183,7 @@ int main()
     if (sap_menu::toggleRequested) return 8;
     mouse(90,118,false);
     mouse(618,66,true);
+#endif
     if (sap_menu::open) return 9;
     if (GetEnvironmentVariableW(L"SAP_TEST_PREVIEW", nullptr, 0))
     {
