@@ -4,6 +4,8 @@
 #include "menu.h"
 #ifdef SAP_BENCHMARK
 #include "benchmark_runtime.h"
+#include "frame_tuning.h"
+#include "boot_marker.h"
 #include "native_tape.h"
 #endif
 #include <algorithm>
@@ -178,6 +180,29 @@ void Begin(HMODULE module, bool focused, bool on, unsigned width, unsigned heigh
         if (owner.load() != GetCurrentThreadId())
             return;
         const auto now = Now();
+        if (frame_tuning::probePackets == 3)
+        {
+            static unsigned n;
+            static long long last;
+            static Frame totals;
+            if (!last) last = now;
+            for (unsigned i = 0; i < Count; ++i) totals.value[i] += current.value[i];
+            for (unsigned i = 0; i < Events; ++i) totals.event[i] += current.event[i];
+            if (++n % 40 == 0)
+            {
+                LARGE_INTEGER hz{};
+                QueryPerformanceFrequency(&hz);
+                const double ms = 1000.0 / (40 * hz.QuadPart);
+                char line[256];
+                sprintf_s(line, "phase=%u frame=%u ms=%.2f visible=%.2f lod=%.2f prep=%.2f state=%.2f show=%.2f normal=%u early=%u",
+                          frame_tuning::probePhase, n, (now-last)*ms, totals.value[Visible]*ms, totals.value[Lod]*ms,
+                          totals.value[Prepare]*ms, totals.value[State]*ms, totals.value[Show]*ms, totals.event[Normal], totals.event[Fast]);
+                sap_benchmark::BootMarker(line);
+                totals = {};
+                last = now;
+                frame_tuning::probePhase = (frame_tuning::probePhase+1)%4;
+            }
+        }
         sap_benchmark::FrameBoundary(current, now, focused, on, width, height);
         current = {};
         current.on = on;
@@ -186,7 +211,7 @@ void Begin(HMODULE module, bool focused, bool on, unsigned width, unsigned heigh
         current.nearby = nearCount >= 0 && nearCount <= 65535 ? nearCount : 0;
         current.distant = farCount >= 0 && farCount <= 65535 ? farCount : 0;
         current.paths = paths;
-        current.detailed = focused && sap_benchmark::Detailed();
+        current.detailed = focused && (sap_benchmark::Detailed() || frame_tuning::probePackets == 3);
         return;
     }
     if (sap_benchmark::NativeInputRecordingActive())

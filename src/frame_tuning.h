@@ -189,6 +189,7 @@ class Selector
 
 #ifdef SAP_BENCHMARK
 inline unsigned probePackets = 0;
+inline unsigned probePhase = 0;
 #endif
 bool Use(Pass pass) noexcept;
 void BeginFrame() noexcept;

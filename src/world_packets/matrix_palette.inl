@@ -8,21 +8,20 @@ struct SlotVertex
 {
     float x, y, z;
     DWORD slot, color;
-    float u, v, texture;
+    float u, v;
 };
 struct MeshSource
 {
     std::vector<SourceVertex> vertices;
     std::vector<std::uint16_t> indices;
 };
-static_assert(sizeof(SourceVertex) == 24 && sizeof(SlotVertex) == 32);
+static_assert(sizeof(SourceVertex) == 24 && sizeof(SlotVertex) == 28);
 
 class MatrixPalette
 {
     static constexpr unsigned Slots = 8;
-    static constexpr unsigned TextureSlots = 8;
     static constexpr DWORD FvfCode =
-        D3DFVF_XYZB1 | D3DFVF_LASTBETA_UBYTE4 | D3DFVF_DIFFUSE | D3DFVF_TEX2 | D3DFVF_TEXCOORDSIZE1(1);
+        D3DFVF_XYZB1 | D3DFVF_LASTBETA_UBYTE4 | D3DFVF_DIFFUSE | D3DFVF_TEX1;
 
     struct TextureState
     {
@@ -35,13 +34,14 @@ class MatrixPalette
     };
     struct Item
     {
-        unsigned mesh, matrix, texture;
+        unsigned mesh, matrix;
     };
     struct Group
     {
         std::vector<Item> draws;
-        std::vector<unsigned> matrices, textures;
-        std::vector<std::pair<unsigned, unsigned>> binds, texBinds;
+        std::vector<unsigned> matrices;
+        TextureState material{};
+        std::vector<std::pair<unsigned, unsigned>> binds;
         unsigned start = 0, minimum = 0, count = 0, triangles = 0;
     };
     struct Operation
@@ -62,7 +62,7 @@ class MatrixPalette
         std::array<D3DMATRIX, Slots - 1> transforms{};
 
         DWORD blend = 0, indexed = 0;
-        std::array<TextureState, TextureSlots> textures{};
+        TextureState material{};
         IDirect3DPixelShader9* pixelShader = nullptr;
         ~SavedStreams()
         {
@@ -76,20 +76,17 @@ class MatrixPalette
                 layout->Release();
             if (pixelShader)
                 pixelShader->Release();
-            for (auto& t : textures)
-                if (t.texture)
-                    t.texture->Release();
+            if (material.texture)
+                material.texture->Release();
         }
     };
     std::vector<Operation> ops_;
     std::vector<D3DMATRIX> transforms_;
-    std::vector<TextureState> textures_;
     std::vector<Group> groups_;
     std::vector<Command> original_, finalBindings_;
 
     D3DMATRIX lastWorld_{};
     TextureState lastTexture_{};
-    IDirect3DPixelShader9* shader_ = nullptr;
     IDirect3DVertexBuffer9* vertices_ = nullptr;
     IDirect3DIndexBuffer9* indices_ = nullptr;
     std::vector<SlotVertex> stagingVertices_;
@@ -97,7 +94,7 @@ class MatrixPalette
     unsigned verticesUploaded_ = 0, indicesUploaded_ = 0;
     unsigned payloadBytes_ = 0;
     bool uploadComplete_ = false;
-    unsigned matrixSlots_ = 1, textureSlots_ = 1;
+    unsigned matrixSlots_ = 1;
 
   public:
     bool Ready() const noexcept
@@ -118,9 +115,6 @@ class MatrixPalette
             vertices_->Release();
         if (indices_)
             indices_->Release();
-        if (shader_)
-            shader_->Release();
-        shader_ = nullptr;
         vertices_ = nullptr;
         indices_ = nullptr;
         stagingVertices_.clear();
@@ -128,12 +122,11 @@ class MatrixPalette
         verticesUploaded_ = indicesUploaded_ = 0;
         payloadBytes_ = 0;
         uploadComplete_ = false;
-        matrixSlots_ = textureSlots_ = 1;
+        matrixSlots_ = 1;
         ops_.clear();
         groups_.clear();
         transforms_.clear();
         original_.clear();
-        textures_.clear();
     }
 
     enum class UploadStatus
@@ -146,7 +139,7 @@ class MatrixPalette
     bool Prepare(const std::vector<Command>& tape, const D3DMATRIX& world, const DrawState& initial,
                  const std::vector<MeshSource>& sources)
     {
-        original_ = tape;
+        original_.clear();
         finalBindings_.clear();
         auto current = world;
         TextureState material{initial.texture, initial.sampler};
@@ -158,7 +151,7 @@ class MatrixPalette
             groups_.push_back(std::move(run));
             run = {};
         };
-        unsigned matrixId = invalidIndex, textureId = invalidIndex;
+        unsigned matrixId = invalidIndex;
         for (unsigned i = 0; i < tape.size(); ++i)
         {
             const auto& cmd = tape[i];
@@ -167,30 +160,27 @@ class MatrixPalette
                 finalBindings_.push_back(cmd);
                 continue;
             }
-            // Synthesized world transforms contain just a matrix.
-            if (cmd.slot == Transform && cmd.bytes == sizeof(D3DMATRIX))
+            if (cmd.slot == Transform)
             {
-                current = *reinterpret_cast<const D3DMATRIX*>(cmd.data);
-                matrixId = invalidIndex;
-                continue;
-            }
-            if (cmd.slot == Transform && cmd.bytes == sizeof(MatrixCommand))
-            {
+                if (cmd.bytes != sizeof(MatrixCommand)) return false;
                 const auto& value = *reinterpret_cast<const MatrixCommand*>(cmd.data);
+                if (value.key == D3DTS_WORLD)
+                {
+                    current = value.payload;
+                    matrixId = invalidIndex;
+                    continue;
+                }
                 if (value.key != D3DTS_PROJECTION && value.key != D3DTS_VIEW)
                     return false;
             }
 
             if (cmd.slot == Texture)
             {
-                using Args = std::tuple<DWORD, IDirect3DBaseTexture9*>;
-                const auto& args = cmd.bytes == sizeof(TextureCommand)
-                                       ? reinterpret_cast<const TextureCommand*>(cmd.data)->input
-                                       : *reinterpret_cast<const Args*>(cmd.data);
+                if (cmd.bytes != sizeof(TextureCommand)) return false;
+                const auto& args = reinterpret_cast<const TextureCommand*>(cmd.data)->input;
                 if (std::get<0>(args) != 0)
                     return false;
                 material.texture = std::get<1>(args);
-                textureId = invalidIndex;
                 continue;
             }
             if (cmd.slot == Sampler)
@@ -200,7 +190,6 @@ class MatrixPalette
                 if (std::get<0>(args) != 0 || key < 1 || key >= samplerCount)
                     return false;
                 material.sampler[key] = std::get<2>(args);
-                textureId = invalidIndex;
                 continue;
             }
             if (cmd.slot == Indexed)
@@ -219,26 +208,16 @@ class MatrixPalette
                         transforms_.push_back(current);
                 }
 
-                if (textureId == invalidIndex && material.texture)
-                {
-                    const auto found = std::find(textures_.begin(), textures_.end(), material);
-                    textureId = unsigned(found - textures_.begin());
-                    if (found == textures_.end())
-                        textures_.push_back(material);
-                }
                 const bool newMatrix =
                     std::find(run.matrices.begin(), run.matrices.end(), matrixId) == run.matrices.end();
-                const bool newTexture = textureId != invalidIndex && std::find(run.textures.begin(), run.textures.end(),
-                                                                               textureId) == run.textures.end();
-                if (!run.draws.empty() && ((newMatrix && run.matrices.size() == Slots) ||
-                                           (newTexture && run.textures.size() == TextureSlots)))
+                // Keep the native texture stage. A material boundary includes
+                // sampler state and transitions to or from a null texture.
+                if (!run.draws.empty() && ((newMatrix && run.matrices.size() == Slots) || !(run.material == material)))
                     flush();
+                run.material = material;
                 if (std::find(run.matrices.begin(), run.matrices.end(), matrixId) == run.matrices.end())
                     run.matrices.push_back(matrixId);
-                if (textureId != invalidIndex &&
-                    std::find(run.textures.begin(), run.textures.end(), textureId) == run.textures.end())
-                    run.textures.push_back(textureId);
-                run.draws.push_back({mesh, matrixId, textureId});
+                run.draws.push_back({mesh, matrixId});
                 continue;
             }
             if (cmd.slot != Transform && cmd.slot != State && cmd.slot != Texture && cmd.slot != Sampler &&
@@ -251,7 +230,8 @@ class MatrixPalette
                     return false;
             }
             flush();
-            ops_.push_back({i, false});
+            ops_.push_back({static_cast<unsigned>(original_.size()), false});
+            original_.push_back(cmd);
         }
         flush();
         if (groups_.empty())
@@ -269,13 +249,6 @@ class MatrixPalette
         std::array<unsigned, Slots> resident{};
 
         resident.fill(invalidIndex);
-        std::array<unsigned, TextureSlots> residentTextures{};
-        residentTextures.fill(invalidIndex);
-        std::vector<std::vector<unsigned>> textureUses(textures_.size());
-        for (unsigned g = 0; g < groups_.size(); ++g)
-            for (auto id : groups_[g].textures)
-                textureUses[id].push_back(g);
-        std::vector<unsigned> nextTexture(textures_.size());
         auto& vertices = stagingVertices_;
         auto& indices = stagingIndices_;
         unsigned vertexCount = 0, indexCount = 0;
@@ -332,38 +305,6 @@ class MatrixPalette
                 matrixSlots_ |= 1u << slot;
             }
 
-            for (auto id : group.textures)
-                ++nextTexture[id];
-            for (auto id : group.textures)
-            {
-                if (std::find(residentTextures.begin(), residentTextures.end(), id) != residentTextures.end())
-                    continue;
-                unsigned slot = invalidIndex, furthest = 0;
-                for (unsigned j = 0; j < TextureSlots; ++j)
-                {
-                    const auto candidate = residentTextures[j];
-                    if (candidate == invalidIndex)
-                    {
-                        slot = j;
-                        break;
-                    }
-                    if (std::find(group.textures.begin(), group.textures.end(), candidate) != group.textures.end())
-                        continue;
-                    const auto later = nextTexture[candidate] < textureUses[candidate].size()
-                                           ? textureUses[candidate][nextTexture[candidate]]
-                                           : invalidIndex;
-                    if (slot == invalidIndex || later > furthest)
-                    {
-                        slot = j;
-                        furthest = later;
-                    }
-                }
-                if (slot == invalidIndex)
-                    return false;
-                residentTextures[slot] = id;
-                group.texBinds.emplace_back(slot, id);
-                textureSlots_ |= 1u << slot;
-            }
             group.start = unsigned(indices.size());
             group.minimum = unsigned(vertices.size());
             for (const auto& draw : group.draws)
@@ -372,11 +313,9 @@ class MatrixPalette
                 const auto& source = sources[draw.mesh];
                 const auto base = unsigned(vertices.size());
 
-                const auto sample = float(std::find(residentTextures.begin(), residentTextures.end(), draw.texture) -
-                                          residentTextures.begin());
                 for (const auto& v : source.vertices)
                     vertices.push_back(
-                        {v.x, v.y, v.z, slot, v.color, v.u, v.v, draw.texture == invalidIndex ? 8.f : sample});
+                        {v.x, v.y, v.z, slot, v.color, v.u, v.v});
 
                 for (auto i : source.indices)
                     indices.push_back(base + i);
@@ -439,8 +378,6 @@ class MatrixPalette
             return UploadStatus::Failed;
         if (verticesUploaded_ != vertexBytes || indicesUploaded_ != indexBytes)
             return UploadStatus::Pending;
-        if (FAILED(device->CreatePixelShader(kTextureBank, &shader_)))
-            return UploadStatus::Failed;
         uploadComplete_ = true;
         std::vector<SlotVertex>().swap(stagingVertices_);
         std::vector<std::uint32_t>().swap(stagingIndices_);
@@ -465,17 +402,12 @@ class MatrixPalette
             {
                 if (FAILED(device->GetPixelShader(&saved.pixelShader)) || saved.pixelShader)
                     return false;
-                for (unsigned stage = 0; stage < TextureSlots; ++stage)
-                {
-                    if (!(textureSlots_ & (1u << stage)))
-                        continue;
-                    auto& t = saved.textures[stage];
-                    if (FAILED(device->GetTexture(stage, &t.texture)))
+                auto& t = saved.material;
+                if (FAILED(device->GetTexture(0, &t.texture)))
+                    return false;
+                for (unsigned i = 1; i < samplerCount; ++i)
+                    if (FAILED(device->GetSamplerState(0, static_cast<D3DSAMPLERSTATETYPE>(i), &t.sampler[i])))
                         return false;
-                    for (unsigned i = 1; i < samplerCount; ++i)
-                        if (FAILED(device->GetSamplerState(stage, static_cast<D3DSAMPLERSTATETYPE>(i), &t.sampler[i])))
-                            return false;
-                }
             }
             return SUCCEEDED(device->GetIndices(&saved.indices)) &&
                    SUCCEEDED(device->GetVertexDeclaration(&saved.layout)) &&
@@ -497,17 +429,15 @@ class MatrixPalette
         use(device->SetRenderState(D3DRS_VERTEXBLEND, D3DVBF_0WEIGHTS));
         use(device->SetRenderState(D3DRS_INDEXEDVERTEXBLENDENABLE, TRUE));
 
-        auto activeTextures = saved.textures;
-        const auto bind = [&](unsigned stage, const TextureState& texture) {
-            auto& active = activeTextures[stage];
+        auto active = saved.material;
+        const auto bind = [&](const TextureState& texture) {
             if (active.texture != texture.texture)
-                use(device->SetTexture(stage, texture.texture));
+                use(device->SetTexture(0, texture.texture));
             for (unsigned i = 1; i < samplerCount; ++i)
                 if (active.sampler[i] != texture.sampler[i])
-                    use(device->SetSamplerState(stage, static_cast<D3DSAMPLERSTATETYPE>(i), texture.sampler[i]));
+                    use(device->SetSamplerState(0, static_cast<D3DSAMPLERSTATETYPE>(i), texture.sampler[i]));
             active = texture;
         };
-        use(device->SetPixelShader(shader_));
         for (const auto& op : ops_)
         {
             if (!op.draw)
@@ -519,21 +449,14 @@ class MatrixPalette
             {
                 const auto& g = groups_[op.index];
 
-                for (const auto& [slot, id] : g.texBinds)
-                    bind(slot, textures_[id]);
+                bind(g.material);
                 for (const auto& [slot, id] : g.binds)
                     use(device->SetTransform(D3DTS_WORLDMATRIX(slot), &transforms_[id]));
                 use(device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, g.minimum, g.count, g.start, g.triangles));
             }
         }
 
-        {
-            use(device->SetPixelShader(saved.pixelShader));
-            bind(0, lastTexture_);
-            for (unsigned stage = 1; stage < TextureSlots; ++stage)
-                if (textureSlots_ & (1u << stage))
-                    bind(stage, saved.textures[stage]);
-        }
+        bind(lastTexture_);
         use(device->SetRenderState(D3DRS_INDEXEDVERTEXBLENDENABLE, saved.indexed));
         use(device->SetRenderState(D3DRS_VERTEXBLEND, saved.blend));
         use(device->SetVertexDeclaration(saved.layout));

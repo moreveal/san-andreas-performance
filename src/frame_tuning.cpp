@@ -66,11 +66,12 @@ bool Use(Pass pass) noexcept
 #ifdef SAP_BENCHMARK
     // Diagnostic workload only. Keep native eligibility and all observer
     // checks, but test packet passes even if calibration rejected them.
-    if (probePackets == 2 && (pass == Pass::WorldEarly || pass == Pass::LodEarly || pass == Pass::AlphaEarly))
+    if ((probePackets == 2 || (probePackets == 3 && probePhase != 3)) && (pass == Pass::WorldEarly || pass == Pass::LodEarly || pass == Pass::AlphaEarly))
         return false;
     if (probePackets && sampling && (pass == Pass::World || pass == Pass::WorldEarly ||
         pass == Pass::Lod || pass == Pass::LodEarly || pass == Pass::Alpha || pass == Pass::AlphaEarly))
     {
+        if (probePackets == 3 && probePhase == 0) return false;
         if (sap_profile::owner.load() == GetCurrentThreadId())
             sap_profile::current.paths |= 1u << static_cast<unsigned>(pass);
         return true;

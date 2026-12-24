@@ -2,6 +2,11 @@
 #include "menu.h"
 #include "profile.h"
 #include "world_layer.h"
+#ifdef SAP_BENCHMARK
+#include "boot_marker.h"
+#include "world_compat.h"
+#include <cstdio>
+#endif
 #include "world_assets.h"
 #include "world_packets.h"
 #include "world_packets/early_replay.h"
@@ -1297,8 +1302,25 @@ constexpr Region earlyReplayCode[]{
 bool EarlyReplayCodeIntact() noexcept
 {
     Regions memory;
-    return std::all_of(std::begin(earlyReplayCode), std::end(earlyReplayCode),
-                       [&](const auto& code) { return Matches(code, memory); });
+    for (const auto& code : earlyReplayCode)
+    {
+        if (Matches(code, memory)) continue;
+        sap_menu::earlyChanged.store(static_cast<unsigned>(code.address), std::memory_order_relaxed);
+        features::Set(features::Early, features::External);
+#ifdef SAP_BENCHMARK
+        static const bool noted = [&] {
+            char line[64];
+            sprintf_s(line, "early_changed_code_%08X", static_cast<unsigned>(code.address));
+            sap_benchmark::BootMarker(line);
+            return true;
+        }();
+        (void)noted;
+#endif
+        return false;
+    }
+    if (sap_menu::earlyChanged.exchange(0, std::memory_order_relaxed))
+        features::Set(features::Early, features::Waiting);
+    return true;
 }
 
 bool AppendWorldLights(const void* engine, std::vector<std::uint32_t>& words)
@@ -1942,6 +1964,14 @@ bool Install(HMODULE module) noexcept
     // Normal packets compare the actual D3D stream. Only baked layers and
     // early replay may replace native callbacks, and need every RW observer.
     const bool full = assets::InstallHooks();
+#ifdef SAP_BENCHMARK
+    if (frame_tuning::probePackets)
+    {
+        char line[128];
+        sprintf_s(line, "asset_observers_%s_mask_%X", world_compat::report.reason, world_compat::report.mismatches);
+        sap_benchmark::BootMarker(line);
+    }
+#endif
     if (full)
         features::Set(features::Assets);
     features::Set(features::Packets, features::Missing);

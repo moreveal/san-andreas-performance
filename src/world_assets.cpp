@@ -1,6 +1,6 @@
 #include "world_compat.h"
 #ifdef SAP_BENCHMARK
-#include "frame_tuning.h"
+#include "boot_marker.h"
 #endif
 #include "menu.h"
 #include "world_assets.h"
@@ -686,14 +686,10 @@ HRESULT WINAPI CreateVertex(IDirect3DDevice9* device, UINT length, DWORD usage, 
     auto* mirror = capturedBuffers.load(std::memory_order_acquire);
     // RenderWare can allocate declaration-based world streams from dynamic
     // pools. DISCARD, lock revisions and coverage checks still apply.
-#ifdef SAP_BENCHMARK
-    const bool allowDynamic = !fvf && frame_tuning::probePackets;
-#else
-    constexpr bool allowDynamic = false;
-#endif
+    const bool allowDynamic = !fvf && !presenting;
     if (mirror && (!(usage & D3DUSAGE_DYNAMIC) || allowDynamic) && !excludePacketOutput && SUCCEEDED(status) &&
         device == observedDevice && !shared && buffer && *buffer)
-        mirror->Create(*buffer, length, pool == D3DPOOL_MANAGED);
+        mirror->Create(*buffer, length, pool == D3DPOOL_MANAGED, (usage & D3DUSAGE_DYNAMIC) != 0);
     return status;
 }
 HRESULT WINAPI CreateIndex(IDirect3DDevice9* device, UINT length, DWORD usage, D3DFORMAT format, D3DPOOL pool,
@@ -900,7 +896,19 @@ HRESULT WINAPI LockBuffer(Buffer* buffer, UINT offset, UINT size, void** data, D
     const auto capture = mirror ? mirror->BeginLock(buffer, offset, size, !writing, (flags & D3DLOCK_DISCARD) != 0) : 0;
     const auto result = Native(buffer, offset, size, data, flags);
     if (capture)
-        mirror->CompleteLock(buffer, capture, SUCCEEDED(result), SUCCEEDED(result) && data ? *data : nullptr);
+    {
+        // Writes during presentation belong to overlays or post processing.
+        // Observe the mutation but never read back their mapped upload memory.
+        const bool available = !presenting && SUCCEEDED(result) && data;
+        mirror->CompleteLock(buffer, capture, SUCCEEDED(result), available ? *data : nullptr);
+#ifdef SAP_BENCHMARK
+        if (presenting && writing)
+        {
+            static const bool noted = [] { sap_benchmark::BootMarker("presentation_lock_invalidated"); return true; }();
+            (void)noted;
+        }
+#endif
+    }
     if (writing && FAILED(result))
         tracker.End(buffer, Kind);
     return result;

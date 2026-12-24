@@ -1538,7 +1538,7 @@ void Install(HMODULE module) noexcept
     pluginModule = module;
 #ifdef SAP_BENCHMARK
     const auto probeMode = settings::Read(module, L"Benchmark", L"ProbePackets");
-    frame_tuning::probePackets = probeMode <= 2 ? probeMode : 0;
+    frame_tuning::probePackets = probeMode <= 3 ? probeMode : 0;
     if (frame_tuning::probePackets) sap_benchmark::BootMarker("packet_diagnostic");
 #endif
     imageBase = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));

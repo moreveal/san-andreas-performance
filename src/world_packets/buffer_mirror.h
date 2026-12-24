@@ -91,7 +91,7 @@ class Mirror
     {
     }
 
-    std::uint64_t Create(const void* buffer, unsigned size, bool managed = false) noexcept
+    std::uint64_t Create(const void* buffer, unsigned size, bool managed = false, bool dynamic = false) noexcept
     {
         std::lock_guard held(lock_);
         ++epoch_;
@@ -103,6 +103,7 @@ class Mirror
             auto& record = records_.try_emplace(buffer).first->second;
             record.lifetime = ++nextLifetime_;
             record.managed = managed;
+            record.dynamic = dynamic;
             record.size = size;
             return record.lifetime;
         }
@@ -197,7 +198,20 @@ class Mirror
             return;
         ++record->revision;
         if (record->discard)
+        {
             Forget(*record);
+            if (record->dynamic)
+            {
+                // Large transient uploads can be write-combined. Do not
+                // synchronously read entire streaming pools on the render thread.
+                record->streaming = record->discarded || !record->validRange ||
+                                    record->end - record->begin > 16 * kPageBytes;
+                record->discarded = true;
+            }
+        }
+        // Repeated DISCARD is a streaming workload. Keep observing revisions
+        // but do not read back a transient mapping or expose stale pages.
+        if (record->streaming) return;
         record->data = record->validRange ? static_cast<const std::byte*>(data) : nullptr;
         if (!record->data)
             Forget(*record);
@@ -280,7 +294,7 @@ class Mirror
     {
         std::lock_guard held(lock_);
         const auto found = records_.find(buffer);
-        if (found == records_.end() || found->second.depth)
+        if (found == records_.end() || found->second.depth || found->second.ranges.empty())
             return {};
         const auto& record = found->second;
         return {buffer, record.lifetime, record.revision};
@@ -322,7 +336,7 @@ class Mirror
         std::uint64_t lifetime = 0;
         std::uint64_t revision = 0;
         unsigned size = 0, depth = 0, begin = 0, end = 0;
-        bool managed = false;
+        bool managed = false, dynamic = false, discarded = false, streaming = false;
         bool ambiguous = false, discard = false, readOnly = false, validRange = false;
         const std::byte* data = nullptr;
         std::vector<std::shared_ptr<Page>> pages;

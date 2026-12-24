@@ -2,6 +2,7 @@
 #include "menu.h"
 #include "profile.h"
 #include "presentation.h"
+#include "world_packets/buffer_capture.h"
 #ifdef SAP_BENCHMARK
 #include "benchmark_runtime.h"
 #include "snapshot.h"
@@ -409,7 +410,10 @@ BOOL ShowRaster(const ShowHook& hook, void* raster, int display, char flags) noe
 #endif
     const auto showing = queue.showing;
     queue.showing = true;
+    const bool nested = world_layer::assets::presenting;
+    world_layer::assets::presenting = true;
     const auto result = hook.get_trampoline()(raster, display, flags);
+    world_layer::assets::presenting = nested;
     queue.showing = showing;
     if (result && !showing)
         sap_menu::GameFrameShown();

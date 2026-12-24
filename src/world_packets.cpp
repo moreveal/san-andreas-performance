@@ -3,6 +3,7 @@
 #include "menu.h"
 #ifdef SAP_BENCHMARK
 #include "boot_marker.h"
+#include "frame_tuning.h"
 #include <cstdio>
 #endif
 #include "profile.h"
@@ -13,14 +14,12 @@
 #include "world_packets/buffer_capture.h"
 #include "world_packets/device_route.h"
 #include "world_packets/geometry_decode.h"
-#include "world_packets/texture_bank_shader.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
-#include <deque>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -96,7 +95,7 @@ HRESULT Invoke(IDirect3DDevice9* device, Args... args) noexcept
     return reinterpret_cast<Call>(original[Index])(device, args...);
 }
 
-#include "world_packets/draw_order.inl"
+#include "world_packets/command_types.inl"
 
 struct alignas(16) Command
 {
@@ -117,12 +116,10 @@ constexpr unsigned kMaxSourceIndices = 300000;
 constexpr std::array observedRender{D3DRS_ALPHABLENDENABLE, D3DRS_ZENABLE,
                                     D3DRS_ZWRITEENABLE,     D3DRS_ZFUNC,
                                     D3DRS_STENCILENABLE,    D3DRS_LIGHTING,
-                                    D3DRS_FOGENABLE,        D3DRS_FOGTABLEMODE,
-                                    D3DRS_FOGVERTEXMODE,    D3DRS_FOGSTART,
-                                    D3DRS_FOGEND,           D3DRS_FOGDENSITY,
-                                    D3DRS_FOGCOLOR,         D3DRS_RANGEFOGENABLE,
                                     D3DRS_SHADEMODE,        D3DRS_COLORWRITEENABLE, D3DRS_SRGBWRITEENABLE,
                                     D3DRS_VERTEXBLEND,      D3DRS_INDEXEDVERTEXBLENDENABLE, D3DRS_FILLMODE};
+constexpr std::array liveFog{D3DRS_FOGENABLE, D3DRS_FOGTABLEMODE, D3DRS_FOGVERTEXMODE, D3DRS_FOGSTART,
+                             D3DRS_FOGEND, D3DRS_FOGDENSITY, D3DRS_FOGCOLOR, D3DRS_RANGEFOGENABLE};
 constexpr std::array alphaRender{D3DRS_SRCBLEND, D3DRS_DESTBLEND, D3DRS_BLENDOP, D3DRS_SEPARATEALPHABLENDENABLE};
 constexpr std::array observedStage{
     D3DTSS_COLOROP,   D3DTSS_COLORARG1, D3DTSS_COLORARG2,     D3DTSS_ALPHAOP,
@@ -132,20 +129,22 @@ struct StateKey
 {
     DrawState material{};
     D3DMATRIX world{}, projection{};
+    bool early = false;
     std::array<DWORD, 256> render{};
     std::array<DWORD, observedStage.size()> textureStage{};
     GeometryBindings bindings;
 
     bool operator==(const StateKey& rhs) const noexcept
     {
-        return material.texture == rhs.material.texture && material.sampler == rhs.material.sampler &&
+        return early == rhs.early && material.texture == rhs.material.texture && material.sampler == rhs.material.sampler &&
                material.render == rhs.material.render && render == rhs.render && textureStage == rhs.textureStage &&
                bindings == rhs.bindings && !std::memcmp(&world, &rhs.world, sizeof(world)) &&
                !std::memcmp(&projection, &rhs.projection, sizeof(projection));
     }
 
-    bool Read(IDirect3DDevice9* device, Pass pass) noexcept
+    bool Read(IDirect3DDevice9* device, Pass pass, bool strict) noexcept
     {
+        early = strict;
         IDirect3DVertexShader9* vertex = nullptr;
         IDirect3DPixelShader9* pixel = nullptr;
         DWORD nextStage = 0;
@@ -160,7 +159,7 @@ struct StateKey
             return false;
         IDirect3DBaseTexture9* texture = nullptr;
         valid = SUCCEEDED(device->GetTransform(D3DTS_WORLD, &world)) &&
-                SUCCEEDED(device->GetTransform(D3DTS_PROJECTION, &projection)) &&
+                (!strict || SUCCEEDED(device->GetTransform(D3DTS_PROJECTION, &projection))) &&
                 SUCCEEDED(device->GetTexture(0, &texture)) && bindings.Read(device);
         material.texture = texture;
         if (texture)
@@ -179,6 +178,11 @@ struct StateKey
             else if (FAILED(device->GetRenderState(state, &render[state])))
                 return false;
         }
+        // Normal replay compares the live command stream in original order.
+        // Neither projection nor fog is baked into the vertex buffer.
+        if (strict)
+            for (auto state : liveFog)
+                valid &= SUCCEEDED(device->GetRenderState(state, &render[state]));
         if (pass == Pass::Alpha)
             for (auto state : alphaRender)
                 valid &= SUCCEEDED(device->GetRenderState(state, &render[state]));
@@ -191,21 +195,6 @@ struct StateKey
 bool SameEntities(const std::vector<const void*>& saved, const void* const* entities, unsigned count) noexcept
 {
     return saved.size() == count && !std::memcmp(saved.data(), entities, count * sizeof(*entities));
-}
-
-template <unsigned Index, class... Args>
-HRESULT Append(std::vector<Command>& output, Args... args)
-{
-    using Payload = std::tuple<Args...>;
-    auto& command = output.emplace_back();
-    command.slot = Index;
-    command.bytes = sizeof(Payload);
-    new (command.data) Payload(args...);
-    command.run = [](IDirect3DDevice9* device, const void* data) noexcept {
-        return std::apply([&](Args... values) { return Invoke<Index>(device, values...); },
-                          *static_cast<const Payload*>(data));
-    };
-    return D3D_OK;
 }
 
 struct EarlyReplay
@@ -301,7 +290,7 @@ bool KnownDrawState(const Job& job) noexcept
         else if (command.slot == Indexed)
         {
             const bool transparency = job.pass == Pass::Alpha;
-            // The packet shader is only validated for the stock colour path.
+            // Packet submission is only validated for the stock colour path.
             if (srgbRead || render[D3DRS_SRGBWRITEENABLE])
                 return false;
             if ((!transparency && (render[D3DRS_ALPHABLENDENABLE] || !render[D3DRS_ZWRITEENABLE])) ||
@@ -340,9 +329,7 @@ bool BuildPacket(Job& job, world_buffer::StaticMeshes& geometry)
     }
     SAP_PACKET_STAGE("packet_draw_state_accepted");
     std::vector<MeshSource> meshes;
-    std::vector<MeshBounds> bounds;
     meshes.reserve(job.geometry.meshes.size());
-    bounds.reserve(job.geometry.meshes.size());
     unsigned vertices = 0, indices = 0;
     for (auto& source : job.geometry.meshes)
     {
@@ -363,55 +350,16 @@ bool BuildPacket(Job& job, world_buffer::StaticMeshes& geometry)
         if (vertices > kMaxSourceVertices || indices > kMaxSourceIndices)
             return false;
         mesh.vertices.reserve(decoded.size());
-        std::array<float, 3> low{INFINITY, INFINITY, INFINITY}, high{-INFINITY, -INFINITY, -INFINITY};
         for (const auto& v : decoded)
         {
-            if (job.pass != Pass::Alpha && (v.color >> 24) != 255)
+            if ((job.pass != Pass::Alpha && (v.color >> 24) != 255) ||
+                !std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z))
                 return false;
             mesh.vertices.push_back({v.x, v.y, v.z, v.color, v.u, v.v});
-            const float xyz[]{v.x, v.y, v.z};
-            for (unsigned axis = 0; axis < 3; ++axis)
-            {
-                if (!std::isfinite(xyz[axis]))
-                    return false;
-                low[axis] = (std::min)(low[axis], xyz[axis]);
-                high[axis] = (std::max)(high[axis], xyz[axis]);
-            }
         }
-        auto& box = bounds.emplace_back();
-        for (unsigned i = 0; i < 8; ++i)
-            box.corners[i] = {i & 1 ? high[0] : low[0], i & 2 ? high[1] : low[1], i & 4 ? high[2] : low[2]};
     }
     job.geometry.meshes.clear();
-
-    DrawReordering order;
-    order.geometry = &bounds;
-    order.preserveOrder = job.pass == Pass::Alpha;
-    order.source = order.applied = job.initial.material;
-    order.matrices.push_back(job.initial.world);
-    order.projection = job.initial.projection;
-    order.renderState = job.initial.render;
-    if (!order.CompatibleProjection())
-        return false;
-    std::vector<Command> sorted;
-    sorted.reserve(job.commands.size());
-    order.Replay(
-        job.commands, 0, static_cast<unsigned>(job.commands.size()),
-        [&](unsigned index) { sorted.push_back(job.commands[index]); },
-        [&](const D3DMATRIX& matrix) {
-            auto& command = sorted.emplace_back();
-            command.slot = Transform;
-            command.bytes = sizeof(matrix);
-            new (command.data) D3DMATRIX(matrix);
-            command.run = [](IDirect3DDevice9* device, const void* data) noexcept {
-                return Invoke<Transform>(device, D3DTS_WORLD, static_cast<const D3DMATRIX*>(data));
-            };
-            return D3D_OK;
-        },
-        [&](IDirect3DBaseTexture9* texture) { return Append<Texture>(sorted, DWORD{0}, texture); },
-        [&](D3DSAMPLERSTATETYPE kind, DWORD value) { return Append<Sampler>(sorted, DWORD{0}, kind, value); },
-        [&](D3DRENDERSTATETYPE kind, DWORD value) { return Append<State>(sorted, kind, value); });
-    return job.palette.Prepare(sorted, job.initial.world, job.initial.material, meshes);
+    return job.palette.Prepare(job.commands, job.initial.world, job.initial.material, meshes);
 }
 
 class Cache
@@ -478,11 +426,29 @@ class Cache
                 MarkFailed(entry);
             if (entry.used < oldest->used)
                 oldest = &entry;
-            if (entry.pass == pass && SameEntities(entry.entities, entities, count) && entry.state == state)
+            const bool sameRange = entry.pass == pass && SameEntities(entry.entities, entities, count);
+            const bool hit = sameRange && entry.state == state;
+#ifdef SAP_BENCHMARK
+            if (sameRange && !hit)
+            {
+                if (std::memcmp(&entry.state.projection, &state.projection, sizeof(state.projection)))
+                    SAP_PACKET_STAGE("miss_projection");
+                if (!(entry.state.bindings == state.bindings))
+                    SAP_PACKET_STAGE("miss_bindings");
+                if (std::memcmp(&entry.state.world, &state.world, sizeof(state.world)))
+                    SAP_PACKET_STAGE("miss_world");
+                if (entry.state.render != state.render)
+                    SAP_PACKET_STAGE("miss_render");
+                if (entry.state.material.texture != state.material.texture)
+                    SAP_PACKET_STAGE("miss_texture");
+            }
+#endif
+            if (hit)
             {
                 if (entry.job && (entry.job->status.load(std::memory_order_acquire) == Job::Status::Obsolete ||
                                   !assets::SourceBuffers().Current(entry.job->geometry.dependencies)))
                 {
+                    SAP_PACKET_STAGE("miss_revision");
                     entry.job.reset();
                     entry.failed = false;
                 }
@@ -756,6 +722,9 @@ class Recorder
     bool Begin(const void* const* entities, unsigned count, Pass pass, ReadReplayInputs readInputs) noexcept
     {
         StateKey state;
+#ifdef SAP_BENCHMARK
+        if (frame_tuning::probePackets == 3 && frame_tuning::probePhase == 1) return false;
+#endif
         SAP_EVENT(BeginJob);
         SAP_COUNT(Ranges);
         if (!cache_.WorthReading(entities, count, pass))
@@ -765,7 +734,7 @@ class Recorder
         }
         {
             SAP_TIME(State);
-            if (recorder || !usable_ || !state.Read(device_, pass))
+            if (recorder || !usable_ || !state.Read(device_, pass, readInputs != nullptr))
             {
                 SAP_EVENT(StateSkip);
                 return false;
@@ -787,24 +756,26 @@ class Recorder
                 SAP_PACKET_STAGE("packet_matched");
                 SAP_COUNT(Replay);
                 const auto version = assets::Current(pass);
-                lease_.emplace(pass, version.content);
-                if (!*lease_ || !assets::SourceBuffers().Current(cache_.Selected().geometry.dependencies))
+                replayVersion_ = version.content;
+                if (version.pending || !assets::SourceBuffers().Current(cache_.Selected().geometry.dependencies))
                 {
-                    lease_.reset();
                     return false;
                 }
                 if (readInputs && readInputs(entities, count, pass, earlyInputs_) && earlyBefore_.Read(NativeStateAt))
                 {
+                    SAP_PACKET_STAGE("early_inputs_valid");
                     auto& job = cache_.Selected();
                     const auto known = std::find_if(job.early.begin(), job.early.end(), [&](const auto& entry) {
                         return entry && entry->inputs == earlyInputs_ && entry->before == earlyBefore_;
                     });
                     if (known != job.early.end())
                     {
+                        assets::CacheLease lease(pass, replayVersion_);
+                        if (!lease || !assets::SourceBuffers().Current(job.geometry.dependencies))
+                            return false;
                         const bool consumed = SubmitEarlyReplay(
                             [&](bool& started) { usable_ = SUCCEEDED(job.palette.Play(device_, started)); },
                             [&] { (*known)->after.Restore(NativeStateAt); });
-                        lease_.reset();
                         if (consumed)
                         {
                             SAP_COUNT(Early);
@@ -841,7 +812,6 @@ class Recorder
         catch (const std::bad_alloc&)
         {
             Interrupt();
-            lease_.reset();
         }
         return false;
     }
@@ -855,16 +825,24 @@ class Recorder
             Flush(commands_.data(), cursor_);
             SAP_PACKET_STAGE("packet_capture_finished");
             if (cursor_ && epoch_ == assets::SourceBuffers().Epoch())
+            {
                 cache_.Submit(commands_.data(), cursor_, epoch_);
+            }
         }
         else if (mode == Mode::Replay)
         {
             auto& job = cache_.Selected();
             bool started = false;
-            if (cursor_ == job.commands.size() && assets::SourceBuffers().Current(job.geometry.dependencies))
+            // Do not hold a shared SRW lock across native callbacks. Revalidate
+            // immediately before submission and unlock before fallback draws.
+            std::optional<assets::CacheLease> lease;
+            if (cursor_ == job.commands.size())
+                lease.emplace(job.pass, replayVersion_);
+            if (lease && *lease && assets::SourceBuffers().Current(job.geometry.dependencies))
             {
                 SAP_PACKET_STAGE("packet_play_begin");
                 const auto result = job.palette.Play(device_, started);
+                lease.reset();
                 if (started)
                 {
                     SAP_COUNT(Played);
@@ -880,16 +858,15 @@ class Recorder
                     usable_ = false;
                 else if (started && armEarly_)
                 {
-                    lease_.reset();
                     LearnEarlyReplay(job);
                 }
             }
+            lease.reset();
             if (!started)
             {
                 Flush(job.commands.data(), cursor_);
                 cache_.RejectReplay();
             }
-            lease_.reset();
         }
         Release();
     }
@@ -906,7 +883,6 @@ class Recorder
         else if (mode == Mode::Replay)
         {
             Flush(cache_.Selected().commands.data(), cursor_);
-            lease_.reset();
             cache_.RejectReplay();
         }
         Release();
@@ -974,6 +950,7 @@ class Recorder
             for (const auto& command : job.commands)
                 if (command.slot == Texture)
                     early->KeepTexture(std::get<1>(reinterpret_cast<const TextureCommand*>(command.data)->input));
+            SAP_PACKET_STAGE("early_state_saved");
             job.early[job.nextReplay] = std::move(early);
             job.nextReplay = (job.nextReplay + 1) % job.early.size();
         }
@@ -1023,7 +1000,7 @@ class Recorder
     Cache cache_;
     std::array<Command, kCommandCapacity> commands_;
     std::array<IUnknown*, 256> references_{};
-    std::optional<assets::CacheLease> lease_;
+    std::uint64_t replayVersion_ = 0;
     std::uint64_t epoch_ = 0;
     unsigned cursor_ = 0, referenceCount_ = 0;
     Mode mode_ = Mode::Stock;
@@ -1250,7 +1227,7 @@ using Com = std::unique_ptr<T, ReleaseCom<T>>;
 
 void PrepareDevice(IDirect3DDevice9* gameDevice) noexcept
 {
-    // The packet shader and fixed-function emulation were checked on DXVK.
+    // Packet replay and fixed-function emulation were checked on DXVK.
     if (runtime)
         return;
     features::Set(features::Packets, features::Unavailable);
@@ -1420,6 +1397,14 @@ bool BeginRange(const void* const* entities, unsigned count, Pass pass, ReadRepl
     // Loss of an observer never authorizes skipping the native render callback.
     // Recorder::CommandFor compares each payload and Finish rechecks the
     // mirrored buffer lifetimes and revisions immediately before submission.
+#ifdef SAP_BENCHMARK
+    if (readInputs)
+    {
+        SAP_PACKET_STAGE("early_requested");
+        if (mode == world_compat::Mode::Full)
+            SAP_PACKET_STAGE("early_observers_intact");
+    }
+#endif
     if (mode == world_compat::Mode::VerifiedCommands)
         readInputs = nullptr;
     return runtime->Begin(entities, count, pass, readInputs);

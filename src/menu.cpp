@@ -337,6 +337,13 @@ void Panel()
                        "RpGeometryLock: the previous handler remains in the call chain."),regular,mint);
         return;
     }
+    if (hovered==Early && Get(Early)==External)
+    {
+        sprintf_s(str,tr("Код изменён по адресу 0x%08X. Вызовы игры сохранены.",
+                         "Code changed at 0x%08X. Native callbacks stay active."),earlyChanged.load());
+        text(22,456,str,regular,amber);
+        return;
+    }
     if (hovered==Packets && meshReuse.load(std::memory_order_relaxed))
     {
         text(22,456,tr("Кэш геометрии: повторное использование подтверждено.",

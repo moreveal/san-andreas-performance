@@ -6,6 +6,7 @@ namespace sap_menu
 inline bool toggleRequested{}, ready{}, open{}, packets{};
 inline unsigned region{};
 inline bool matrixReady{}, bonesReady{}, chainReady{};
+inline std::atomic<unsigned> earlyChanged{};
 inline std::atomic<bool> matrixUsed{}, bonesUsed{}, meshReuse{};
 inline const char* world = "not_installed";
 #ifdef SAP_PROFILE
